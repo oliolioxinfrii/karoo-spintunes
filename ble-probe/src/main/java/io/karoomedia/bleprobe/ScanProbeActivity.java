@@ -4,6 +4,12 @@ import android.Manifest;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanRecord;
@@ -24,6 +30,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
+import java.nio.charset.StandardCharsets;
 
 public final class ScanProbeActivity extends Activity {
     private static final String TAG = "KarooBleProbe";
@@ -36,7 +44,13 @@ public final class ScanProbeActivity extends Activity {
     private BluetoothLeScanner scanner;
     private ScanCallback callback;
     private TextView output;
-    private Button start;
+    private Button start, connect;
+    private BluetoothDevice target;
+    private boolean ambiguous;
+    private BluetoothGatt gatt;
+    private String stage;
+    private static final UUID GMCS = UUID.fromString("00001849-0000-1000-8000-00805f9b34fb");
+    private static final UUID TRACK_TITLE = UUID.fromString("00002b97-0000-1000-8000-00805f9b34fb");
     private int total, matches, intervalTotal, intervalMatches;
     private long scanStarted;
 
@@ -49,6 +63,11 @@ public final class ScanProbeActivity extends Activity {
         start.setText("Start 60-second scan");
         start.setOnClickListener(v -> requestScan());
         layout.addView(start);
+        connect = new Button(this);
+        connect.setText("Connect and read media title");
+        connect.setEnabled(false);
+        connect.setOnClickListener(v -> connectTarget());
+        layout.addView(connect);
         Button stop = new Button(this);
         stop.setText("Stop");
         stop.setOnClickListener(v -> finishScan("Stopped by user"));
@@ -84,6 +103,9 @@ public final class ScanProbeActivity extends Activity {
         }
         start.setEnabled(false);
         total = matches = intervalTotal = intervalMatches = 0;
+        target = null;
+        ambiguous = false;
+        connect.setEnabled(false);
         lease.acquire(this::beginScan, () -> finishScan("Bluetooth resource failure"));
     }
 
@@ -148,7 +170,19 @@ public final class ScanProbeActivity extends Activity {
             matches++;
             intervalMatches++;
             if (matches == 1)
-                report("PASS: target UUID received, RSSI=" + result.getRssi() + " dBm");
+                report("PASS: target UUID received, RSSI=" + result.getRssi()
+                        + " dBm; connectable=" + result.isConnectable());
+            if (result.isConnectable()) {
+                BluetoothDevice device = result.getDevice();
+                if (target == null) {
+                    target = device;
+                    report("Connectable target detected. Press Connect to test GATT.");
+                } else if (!target.equals(device) && !ambiguous) {
+                    ambiguous = true;
+                    report("FAIL: multiple target identities; connection disabled.");
+                }
+                connect.setEnabled(!ambiguous);
+            }
         }
     }
 
@@ -163,15 +197,129 @@ public final class ScanProbeActivity extends Activity {
         }
     };
 
-    private void finishScan(String reason) {
+    private boolean stopScanning() {
         handler.removeCallbacksAndMessages(null);
         ScanCallback old = callback;
         callback = null;
-        if (scanner != null && old != null) {
-            try { scanner.stopScan(old); }
-            catch (RuntimeException e) { report("FAIL: stopScan: " + e); }
-        }
+        BluetoothLeScanner oldScanner = scanner;
         scanner = null;
+        connect.setEnabled(false);
+        if (oldScanner != null && old != null) {
+            try { oldScanner.stopScan(old); }
+            catch (RuntimeException e) {
+                report("FAIL: stopScan: " + e);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void connectTarget() {
+        if (callback == null || target == null || ambiguous) return;
+        BluetoothDevice device = target;
+        if (!stopScanning()) {
+            finishScan("Connection not attempted: scan stop failed");
+            return;
+        }
+        report("Scan stopped for connection; total=" + total + " target=" + matches);
+        report("Connecting to observed device; bond state=" + device.getBondState());
+        stage = "connect";
+        try {
+            gatt = device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            if (gatt == null) {
+                finishScan("FAIL: connectGatt returned null");
+                return;
+            }
+            armTimeout(30000);
+        } catch (RuntimeException e) {
+            finishScan("FAIL: connectGatt: " + e);
+        }
+    }
+
+    private void armTimeout(long millis) {
+        handler.removeCallbacksAndMessages(null);
+        handler.postDelayed(() -> finishScan("FAIL: " + stage + " timed out"), millis);
+    }
+
+    private final BluetoothGattCallback gattCallback = new BluetoothGattCallback() {
+        @Override public void onConnectionStateChange(BluetoothGatt current, int status, int state) {
+            runOnUiThread(() -> {
+                if (current != gatt) return;
+                report("GATT connection status=" + status + " state=" + state);
+                if (status != BluetoothGatt.GATT_SUCCESS || state == BluetoothProfile.STATE_DISCONNECTED) {
+                    finishScan("FAIL: GATT connection ended during " + stage);
+                } else if (state == BluetoothProfile.STATE_CONNECTED && "connect".equals(stage)) {
+                    report("PASS: BLE GATT connection established");
+                    stage = "discover";
+                    try {
+                        if (current.discoverServices()) armTimeout(20000);
+                        else finishScan("FAIL: service discovery rejected");
+                    } catch (RuntimeException e) {
+                        finishScan("FAIL: discoverServices: " + e);
+                    }
+                }
+            });
+        }
+
+        @Override public void onServicesDiscovered(BluetoothGatt current, int status) {
+            runOnUiThread(() -> {
+                if (current != gatt || !"discover".equals(stage)) return;
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    finishScan("FAIL: service discovery status=" + status);
+                    return;
+                }
+                report("PASS: GATT service discovery; count=" + current.getServices().size());
+                for (BluetoothGattService service : current.getServices())
+                    report("Service " + service.getUuid());
+                BluetoothGattService media = current.getService(GMCS);
+                if (media == null) {
+                    finishScan("GMCS absent; GATT transport verified");
+                    return;
+                }
+                report("PASS: GMCS 0x1849 discovered");
+                BluetoothGattCharacteristic title = media.getCharacteristic(TRACK_TITLE);
+                if (title == null || (title.getProperties() & BluetoothGattCharacteristic.PROPERTY_READ) == 0) {
+                    finishScan("Track Title absent or not readable");
+                    return;
+                }
+                stage = "title read";
+                report("Reading Track Title; check phone for authorization prompt");
+                try {
+                    if (current.readCharacteristic(title)) armTimeout(45000);
+                    else finishScan("FAIL: Track Title read rejected");
+                } catch (RuntimeException e) {
+                    finishScan("FAIL: readCharacteristic: " + e);
+                }
+            });
+        }
+
+        @Override public void onCharacteristicRead(BluetoothGatt current,
+                BluetoothGattCharacteristic characteristic, int status) {
+            byte[] raw = characteristic.getValue();
+            final byte[] value = raw == null ? new byte[0] : raw.clone();
+            runOnUiThread(() -> {
+                if (current != gatt || !"title read".equals(stage)
+                        || !TRACK_TITLE.equals(characteristic.getUuid())) return;
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    report("PASS: Track Title read; value="
+                            + (value.length == 0 ? "(empty)" : new String(value, StandardCharsets.UTF_8)));
+                    finishScan("Read complete");
+                } else finishScan("FAIL: Track Title read status=" + status);
+            });
+        }
+    };
+
+    private void finishScan(String reason) {
+        stopScanning();
+        BluetoothGatt old = gatt;
+        gatt = null;
+        stage = null;
+        target = null;
+        ambiguous = false;
+        if (old != null) {
+            try { old.close(); }
+            catch (RuntimeException e) { report("FAIL: GATT close: " + e); }
+        }
         report(reason + "; total=" + total + " target=" + matches);
         if (lease != null) lease.release();
         start.setEnabled(true);
