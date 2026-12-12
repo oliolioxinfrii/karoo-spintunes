@@ -8,8 +8,8 @@ android {
         applicationId = "io.karoomedia.bleprobe"
         minSdk = 26
         targetSdk = 27
-        versionCode = 3
-        versionName = "0.3"
+        versionCode = 4
+        versionName = "0.4"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8

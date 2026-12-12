@@ -55,6 +55,10 @@ public final class ProbeActivity extends Activity {
         gmcs.setText("Test phone media service");
         gmcs.setOnClickListener(v -> startActivity(new android.content.Intent(this, MediaProbeActivity.class)));
         layout.addView(gmcs);
+        Button scan = new Button(this);
+        scan.setText("Test phone BLE advertisement");
+        scan.setOnClickListener(v -> startActivity(new android.content.Intent(this, ScanProbeActivity.class)));
+        layout.addView(scan);
         Button stop = new Button(this);
         stop.setText("Stop");
         stop.setOnClickListener(v -> { stopProbe(); report("Stopped"); });
@@ -67,7 +71,7 @@ public final class ProbeActivity extends Activity {
         setContentView(layout);
         lease = new BluetoothLease(this, "nus-probe", this::report);
         report("Android API " + Build.VERSION.SDK_INT);
-        report("Enable Bluetooth, then start. No phone data is retained.");
+        report("Choose a diagnostic. Bluetooth is requested automatically.");
     }
 
     private void report(String message) {
