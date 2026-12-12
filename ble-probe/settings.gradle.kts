@@ -12,4 +12,4 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Karoo BLE Probe"
+rootProject.name = "ble-probe"

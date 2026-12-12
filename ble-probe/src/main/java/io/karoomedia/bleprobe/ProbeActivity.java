@@ -38,6 +38,7 @@ public final class ProbeActivity extends Activity {
     private BluetoothLeAdvertiser advertiser;
     private AdvertiseCallback advertisement;
     private int generation;
+    private boolean advertisingConfirmed;
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -158,7 +159,10 @@ public final class ProbeActivity extends Activity {
         advertisement = new AdvertiseCallback() {
             @Override public void onStartSuccess(AdvertiseSettings settings) {
                 runOnUiThread(() -> {
-                    if (attempt == generation) report("PASS: advertising started; scan for Nordic UART on phone");
+                    if (attempt == generation) {
+                        advertisingConfirmed = true;
+                        report("PASS: advertising started; scan for Nordic UART on phone");
+                    }
                 });
             }
             @Override public void onStartFailure(int errorCode) {
@@ -177,8 +181,8 @@ public final class ProbeActivity extends Activity {
             advertiser.startAdvertising(settings, data, advertisement);
             final AdvertiseCallback pending = advertisement;
             output.postDelayed(() -> {
-                if (attempt == generation && advertisement == pending)
-                    report("If no PASS or FAIL appeared, advertising callback may be missing.");
+                if (attempt == generation && advertisement == pending && !advertisingConfirmed)
+                    fail("Advertising callback timed out", -1);
             }, 8000);
         } catch (RuntimeException e) {
             report("FAIL: advertising threw " + e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -193,6 +197,7 @@ public final class ProbeActivity extends Activity {
 
     private void stopProbe() {
         generation++;
+        advertisingConfirmed = false;
         if (advertiser != null && advertisement != null) {
             try { advertiser.stopAdvertising(advertisement); }
             catch (RuntimeException e) { report("Stop advertising failed: " + e.getMessage()); }
