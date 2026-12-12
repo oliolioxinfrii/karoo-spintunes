@@ -17,6 +17,7 @@ public final class MediaProbeActivity extends Activity {
     private static final int[] IDS = {0x2b93,0x2b97,0x2b98,0x2b99,0x2ba3,0x2ba5};
     private static final String[] NAMES = {"Player","Title","Duration","Position","State","Opcodes"};
     private BluetoothGatt gatt;
+    private BluetoothLease lease;
     private BluetoothGattService service;
     private TextView output;
     private Button read, play, pause;
@@ -47,6 +48,7 @@ public final class MediaProbeActivity extends Activity {
         scroll.addView(output);
         layout.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(layout);
+        lease = new BluetoothLease(this, "gmcs-probe", this::report);
         buttons();
         report("Start music on the phone, then choose your own bonded device.");
     }
@@ -73,28 +75,32 @@ public final class MediaProbeActivity extends Activity {
         BluetoothGatt old=gatt;
         gatt=null; service=null; mask=0; stateKnown=false; done();
         if(old!=null) old.close();
+        if(lease!=null) lease.release();
         buttons();
     }
     private void fail(String s) { report("FAIL: "+s); close(); }
     private void choose() {
         close();
+        lease.acquire(this::showDevices, this::close);
+    }
+    private void showDevices() {
         BluetoothManager manager=getSystemService(BluetoothManager.class);
         BluetoothAdapter a=manager==null?null:manager.getAdapter();
-        if(a==null || !a.isEnabled()) { report("Bluetooth unavailable"); return; }
+        if(a==null || !a.isEnabled()) { fail("Bluetooth unavailable"); return; }
         ArrayList<BluetoothDevice> devices=new ArrayList<>(a.getBondedDevices());
-        if(devices.isEmpty()) { report("No bonded devices visible"); return; }
+        if(devices.isEmpty()) { fail("No bonded devices visible"); return; }
         String[] names=new String[devices.size()];
         for(int i=0;i<names.length;i++) {
             BluetoothDevice d=devices.get(i);
             names[i]=String.valueOf(d.getName())+" …"+d.getAddress().substring(12);
         }
         new AlertDialog.Builder(this).setTitle("Select your phone").setItems(names,(d,i)->{
-            output.setText(""); begin("connect");
+            begin("connect");
             try {
                 gatt=devices.get(i).connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE);
                 if(gatt==null) fail("connectGatt returned null");
             } catch(RuntimeException e) { fail(e.toString()); }
-        }).setNegativeButton("Cancel",null).show();
+        }).setNegativeButton("Cancel",(d,w)->close()).setOnCancelListener(d->close()).show();
     }
     private final BluetoothGattCallback callback=new BluetoothGattCallback() {
         @Override public void onConnectionStateChange(BluetoothGatt g,int status,int state) {

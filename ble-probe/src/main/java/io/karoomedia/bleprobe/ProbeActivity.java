@@ -34,6 +34,7 @@ public final class ProbeActivity extends Activity {
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
     private TextView output;
+    private BluetoothLease lease;
     private BluetoothGattServer server;
     private BluetoothLeAdvertiser advertiser;
     private AdvertiseCallback advertisement;
@@ -64,6 +65,7 @@ public final class ProbeActivity extends Activity {
         scroll.addView(output);
         layout.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
+        lease = new BluetoothLease(this, "nus-probe", this::report);
         report("Android API " + Build.VERSION.SDK_INT);
         report("Enable Bluetooth, then start. No phone data is retained.");
     }
@@ -76,6 +78,10 @@ public final class ProbeActivity extends Activity {
     private void startProbe() {
         stopProbe();
         output.setText("");
+        lease.acquire(this::runProbe, this::stopProbe);
+    }
+
+    private void runProbe() {
         final int attempt = generation;
         report("Android API " + Build.VERSION.SDK_INT);
         try {
@@ -213,6 +219,7 @@ public final class ProbeActivity extends Activity {
             catch (RuntimeException e) { report("Close GATT server failed: " + e.getMessage()); }
             server = null;
         }
+        if (lease != null) lease.release();
     }
 
     @Override protected void onStop() {
