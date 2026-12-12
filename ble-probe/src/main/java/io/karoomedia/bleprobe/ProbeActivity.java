@@ -47,9 +47,13 @@ public final class ProbeActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(12, 12, 12, 12);
         Button start = new Button(this);
-        start.setText("Start BLE probe");
+        start.setText("Test Nordic UART advertising");
         start.setOnClickListener(v -> startProbe());
         layout.addView(start);
+        Button gmcs = new Button(this);
+        gmcs.setText("Test phone media service");
+        gmcs.setOnClickListener(v -> startActivity(new android.content.Intent(this, MediaProbeActivity.class)));
+        layout.addView(gmcs);
         Button stop = new Button(this);
         stop.setText("Stop");
         stop.setOnClickListener(v -> { stopProbe(); report("Stopped"); });

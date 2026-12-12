@@ -5,6 +5,7 @@
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <application android:label="Karoo BLE Probe" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".MediaProbeActivity" android:exported="false" />
         <activity android:name=".ProbeActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
