@@ -26,6 +26,9 @@ import android.util.Log;
 import android.view.WindowManager;
 import android.widget.Button;
 import io.karoomedia.protocol.ProbeKey;
+import io.karoomedia.protocol.MediaChannel;
+import java.security.GeneralSecurityException;
+import org.json.JSONObject;
 import java.io.IOException;
 import io.karoomedia.protocol.ProbeAuth;
 import java.security.MessageDigest;
@@ -49,7 +52,15 @@ public final class ScanProbeActivity extends Activity {
     private ScanCallback callback;
     private TextView output;
     private Button start, connect;
-    private boolean companion;
+    private boolean companion, music;
+    private MediaChannel channel;
+    private BluetoothGattCharacteristic mediaData;
+    private MediaChannel.FrameReader frame;
+    private TextView nowPlaying;
+    private Button play, pause, previous, next, refresh;
+    private int lastActions;
+    private long readyUntil;
+    private final Runnable poll = () -> sendMedia(MediaChannel.REFRESH);
     private ParcelUuid scanTarget;
     private byte[] key, phoneNonce, karooNonce;
     private BluetoothGattCharacteristic auth;
@@ -65,23 +76,41 @@ public final class ScanProbeActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        companion = getIntent().getBooleanExtra("companion", false);
+        music = getIntent().getBooleanExtra("music", false);
+        companion = music || getIntent().getBooleanExtra("companion", false);
         scanTarget = companion ? new ParcelUuid(ProbeAuth.SERVICE) : TARGET;
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         start = new Button(this);
-        start.setText(companion ? "Start ADB-provisioned test" : "Start 60-second scan");
+        start.setText(music ? "Connect music remote" : companion ? "Start ADB-provisioned test" : "Start 60-second scan");
         start.setOnClickListener(v -> requestScan());
         layout.addView(start);
         connect = new Button(this);
         connect.setText(companion ? "Connect and authenticate" : "Connect and read media title");
         connect.setEnabled(false);
         connect.setOnClickListener(v -> connectTarget());
-        layout.addView(connect);
+        if (!companion) layout.addView(connect);
         Button stop = new Button(this);
         stop.setText("Stop");
         stop.setOnClickListener(v -> finishScan("Stopped by user"));
         layout.addView(stop);
+        if (music) {
+            nowPlaying = new TextView(this);
+            nowPlaying.setTextSize(18);
+            nowPlaying.setText("Not connected");
+            layout.addView(nowPlaying);
+            LinearLayout controls = new LinearLayout(this);
+            previous = mediaButton(controls, "Prev", MediaChannel.PREVIOUS);
+            play = mediaButton(controls, "Play", MediaChannel.PLAY);
+            pause = mediaButton(controls, "Pause", MediaChannel.PAUSE);
+            next = mediaButton(controls, "Next", MediaChannel.NEXT);
+            layout.addView(controls);
+            refresh = new Button(this);
+            refresh.setText("Refresh");
+            refresh.setEnabled(false);
+            refresh.setOnClickListener(v -> sendMedia(MediaChannel.REFRESH));
+            layout.addView(refresh);
+        }
         output = new TextView(this);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(output);
@@ -91,6 +120,27 @@ public final class ScanProbeActivity extends Activity {
         report("Target UUID: " + scanTarget);
         report("Scan unfiltered; only target UUID matches are identified.");
         if (companion) report("Provision a fresh key on both devices via WSL before starting.");
+    }
+
+    private Button mediaButton(LinearLayout row, String label, int command) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(0, 0, 0, 0);
+        button.setEnabled(false);
+        button.setOnClickListener(v -> sendMedia(command));
+        row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        return button;
+    }
+
+    private void setMediaButtons(boolean enabled) {
+        if (!music) return;
+        refresh.setEnabled(enabled);
+        play.setEnabled(enabled && (lastActions & 1) != 0);
+        pause.setEnabled(enabled && (lastActions & 2) != 0);
+        previous.setEnabled(enabled && (lastActions & 4) != 0);
+        next.setEnabled(enabled && (lastActions & 8) != 0);
     }
 
     private void report(String text) {
@@ -302,6 +352,10 @@ public final class ScanProbeActivity extends Activity {
                         finishScan("FAIL: companion authentication characteristic absent");
                         return;
                     }
+                    if (music) {
+                        mediaData = service.getCharacteristic(MediaChannel.DATA);
+                        if (mediaData == null) { finishScan("FAIL: phone music mode unavailable"); return; }
+                    }
                     stage = "phone nonce";
                     readAuth(current);
                     return;
@@ -336,6 +390,7 @@ public final class ScanProbeActivity extends Activity {
                 if (current != gatt) return;
                 if (companion) {
                     if (ProbeAuth.AUTH.equals(characteristic.getUuid())) handleAuthRead(current, status, value);
+                    else if (music && MediaChannel.DATA.equals(characteristic.getUuid())) handleMediaRead(current, status, value);
                     return;
                 }
                 if (!"title read".equals(stage)
@@ -350,7 +405,18 @@ public final class ScanProbeActivity extends Activity {
         @Override public void onCharacteristicWrite(BluetoothGatt current,
                 BluetoothGattCharacteristic characteristic, int status) {
             runOnUiThread(() -> {
-                if (!companion || current != gatt || !ProbeAuth.AUTH.equals(characteristic.getUuid())) return;
+                if (!companion || current != gatt) return;
+                if (music && MediaChannel.DATA.equals(characteristic.getUuid()) && "media write".equals(stage)) {
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        finishScan("FAIL: encrypted command write status=" + status);
+                    } else {
+                        stage = "media read";
+                        frame = new MediaChannel.FrameReader();
+                        readMedia(current);
+                    }
+                    return;
+                }
+                if (!ProbeAuth.AUTH.equals(characteristic.getUuid())) return;
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     finishScan("FAIL: " + stage + " status=" + status);
                     return;
@@ -360,7 +426,18 @@ public final class ScanProbeActivity extends Activity {
                     readAuth(current);
                 } else if ("Karoo proof".equals(stage)) {
                     report("PASS: phone accepted Karoo proof");
-                    finishScan("PASS: mutual key-possession test complete");
+                    if (!music) { finishScan("PASS: mutual key-possession test complete"); return; }
+                    try {
+                        channel = new MediaChannel(key, phoneNonce, karooNonce, false);
+                        java.util.Arrays.fill(key, (byte) 0);
+                        key = phoneNonce = karooNonce = null;
+                        report("PASS: encrypted music session initialized");
+                        readyUntil = SystemClock.elapsedRealtime() + 240000;
+                        stage = "media ready";
+                        sendMedia(MediaChannel.REFRESH);
+                    } catch (GeneralSecurityException e) {
+                        finishScan("FAIL: session key derivation");
+                    }
                 }
             });
         }
@@ -402,12 +479,92 @@ public final class ScanProbeActivity extends Activity {
         }
     }
 
+    private void sendMedia(int command) {
+        if (!"media ready".equals(stage) || channel == null || gatt == null) return;
+        if (SystemClock.elapsedRealtime() >= readyUntil) {
+            finishScan("Four-minute music session complete");
+            return;
+        }
+        handler.removeCallbacks(poll);
+        setMediaButtons(false);
+        try {
+            byte[] sealed = channel.seal(new byte[]{(byte) command});
+            mediaData.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            stage = "media write";
+            if (mediaData.setValue(sealed) && gatt.writeCharacteristic(mediaData)) armTimeout(15000);
+            else finishScan("FAIL: encrypted command write rejected");
+        } catch (GeneralSecurityException | RuntimeException e) {
+            finishScan("FAIL: encrypted command preparation");
+        }
+    }
+
+    private void readMedia(BluetoothGatt current) {
+        try {
+            if (current.readCharacteristic(mediaData)) armTimeout(15000);
+            else finishScan("FAIL: encrypted response read rejected");
+        } catch (RuntimeException e) { finishScan("FAIL: encrypted response read"); }
+    }
+
+    private void handleMediaRead(BluetoothGatt current, int status, byte[] value) {
+        if (!"media read".equals(stage)) return;
+        if (status != BluetoothGatt.GATT_SUCCESS) {
+            finishScan("FAIL: encrypted response read status=" + status);
+            return;
+        }
+        try {
+            byte[] sealed = frame.add(value);
+            if (sealed == null) { readMedia(current); return; }
+            byte[] plain = channel.open(sealed);
+            JSONObject snapshot = new JSONObject(new String(plain, StandardCharsets.UTF_8));
+            String state = snapshot.getString("state");
+            String title = snapshot.getString("title");
+            String artist = snapshot.getString("artist");
+            String album = snapshot.getString("album");
+            String result = snapshot.getString("result");
+            long position = snapshot.getLong("position");
+            long duration = snapshot.getLong("duration");
+            lastActions = snapshot.getInt("actions");
+            nowPlaying.setText((title.isEmpty() ? "No track title" : title) + "\n"
+                    + artist + "\n" + album + "\n" + state + "  "
+                    + formatTime(position) + " / " + formatTime(duration) + "\n" + result);
+            if (frame != null) frame = null;
+            handler.removeCallbacksAndMessages(null);
+            stage = "media ready";
+            setMediaButtons(true);
+            // Do not log private metadata. Commands are asynchronous; the next
+            // snapshot, not the ATT acknowledgement, shows the playback state.
+            if (!"snapshot".equals(result)) report("Encrypted command response: " + result);
+            else if (!firstSnapshot) {
+                firstSnapshot = true;
+                report("PASS: decrypted media snapshot");
+            }
+            handler.postDelayed(poll, 2000);
+        } catch (Exception e) {
+            finishScan("FAIL: encrypted response invalid (" + e.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private boolean firstSnapshot;
+    private static String formatTime(long millis) {
+        if (millis < 0) return "--:--";
+        long seconds = millis / 1000;
+        return String.format(java.util.Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
+    }
+
     private void finishScan(String reason) {
         stopScanning();
         BluetoothGatt old = gatt;
         gatt = null;
         stage = null;
         auth = null;
+        mediaData = null;
+        frame = null;
+        if (channel != null) channel.close();
+        channel = null;
+        firstSnapshot = false;
+        lastActions = 0;
+        setMediaButtons(false);
+        if (nowPlaying != null) nowPlaying.setText("Disconnected");
         if (key != null) java.util.Arrays.fill(key, (byte) 0);
         key = phoneNonce = karooNonce = null;
         target = null;

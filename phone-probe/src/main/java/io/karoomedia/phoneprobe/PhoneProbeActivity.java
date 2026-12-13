@@ -30,6 +30,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import io.karoomedia.protocol.ProbeAuth;
 import io.karoomedia.protocol.ProbeKey;
+import io.karoomedia.protocol.MediaChannel;
+import java.security.GeneralSecurityException;
+import android.content.Intent;
+import android.provider.Settings;
+import android.app.NotificationManager;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.util.Arrays;
@@ -43,7 +48,11 @@ public final class PhoneProbeActivity extends Activity {
     private BluetoothGattServer server;
     private BluetoothLeAdvertiser advertiser;
     private AdvertiseCallback advertisement;
-    private Button start;
+    private Button start, startMusic;
+    private boolean music;
+    private MediaChannel channel;
+    private byte[] pendingFrame;
+    private int frameOffset;
     private TextView keyView, output;
     private byte[] key, phoneNonce, karooNonce;
     private BluetoothDevice peer;
@@ -67,7 +76,15 @@ public final class PhoneProbeActivity extends Activity {
         });
         start = new Button(this);
         start.setText("Start ADB-provisioned test");
-        start.setOnClickListener(v -> startTest());
+        start.setOnClickListener(v -> startTest(false));
+        Button access = new Button(this);
+        access.setText("Grant media access");
+        access.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        layout.addView(access);
+        startMusic = new Button(this);
+        startMusic.setText("Start music remote");
+        startMusic.setOnClickListener(v -> startTest(true));
+        layout.addView(startMusic);
         layout.addView(start);
         Button stop = new Button(this);
         stop.setText("Stop");
@@ -83,7 +100,7 @@ public final class PhoneProbeActivity extends Activity {
         layout.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
         layout.requestApplyInsets();
-        report("Karoo Phone Probe v0.3");
+        report("Karoo Phone Probe v0.4");
         report("Foreground key-possession diagnostic. No media permissions or data.");
         report("Provision a fresh key on both devices via WSL before starting.");
     }
@@ -97,14 +114,21 @@ public final class PhoneProbeActivity extends Activity {
         output.append(message + "\n");
     }
 
-    private void startTest() {
+    private void startTest(boolean musicMode) {
         for (String permission : PERMISSIONS) {
             if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(PERMISSIONS, 1);
                 return;
             }
         }
+        if (musicMode && !getSystemService(NotificationManager.class)
+                .isNotificationListenerAccessGranted(MediaAccess.component(this))) {
+            report("FAIL: enable media access in notification access settings first");
+            return;
+        }
+        music = musicMode;
         start.setEnabled(false);
+        startMusic.setEnabled(false);
         output.setText("");
         int attempt = ++generation;
         try {
@@ -128,6 +152,9 @@ public final class PhoneProbeActivity extends Activity {
             BluetoothGattService service = new BluetoothGattService(ProbeAuth.SERVICE,
                     BluetoothGattService.SERVICE_TYPE_PRIMARY);
             service.addCharacteristic(new BluetoothGattCharacteristic(ProbeAuth.AUTH,
+                    BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE,
+                    BluetoothGattCharacteristic.PERMISSION_READ | BluetoothGattCharacteristic.PERMISSION_WRITE));
+            if (music) service.addCharacteristic(new BluetoothGattCharacteristic(MediaChannel.DATA,
                     BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE,
                     BluetoothGattCharacteristic.PERMISSION_READ | BluetoothGattCharacteristic.PERMISSION_WRITE));
             if (!server.addService(service)) { finishTest("FAIL: addService rejected"); return; }
@@ -197,6 +224,17 @@ public final class PhoneProbeActivity extends Activity {
                     BluetoothGattCharacteristic characteristic) {
                 handler.post(() -> {
                     if (attempt != generation || server == null) return;
+                    if (MediaChannel.DATA.equals(characteristic.getUuid())) {
+                        byte[] chunk = null;
+                        if (offset == 0 && device.equals(peer) && channel != null && pendingFrame != null) {
+                            int end = Math.min(frameOffset + MediaChannel.CHUNK, pendingFrame.length);
+                            chunk = Arrays.copyOfRange(pendingFrame, frameOffset, end);
+                            frameOffset = end;
+                            if (end == pendingFrame.length) { pendingFrame = null; frameOffset = 0; }
+                        }
+                        respond(device, id, chunk == null ? BluetoothGatt.GATT_FAILURE : BluetoothGatt.GATT_SUCCESS, chunk);
+                        return;
+                    }
                     byte[] value = null;
                     if (offset == 0 && ProbeAuth.AUTH.equals(characteristic.getUuid())) {
                         if (peer == null) {
@@ -221,6 +259,30 @@ public final class PhoneProbeActivity extends Activity {
                 byte[] copy = value == null ? new byte[0] : value.clone();
                 handler.post(() -> {
                     if (attempt != generation || server == null) return;
+                    if (MediaChannel.DATA.equals(characteristic.getUuid())) {
+                        if (!responseNeeded) return;
+                        int status = BluetoothGatt.GATT_FAILURE;
+                        if (device.equals(peer) && channel != null && !prepared && offset == 0 && pendingFrame == null) {
+                            try {
+                                if (copy.length != 17) throw new GeneralSecurityException("command size");
+                                byte[] command = channel.open(copy);
+                                if (command.length != 1 || !MediaChannel.validCommand(command[0]))
+                                    throw new GeneralSecurityException("command type");
+                                byte[] snapshot = MediaAccess.execute(PhoneProbeActivity.this, command[0]);
+                                pendingFrame = MediaChannel.frame(channel.seal(snapshot));
+                                frameOffset = 0;
+                                status = BluetoothGatt.GATT_SUCCESS;
+                                if (command[0] != MediaChannel.REFRESH) report("Authenticated playback request: " + command[0]);
+                            } catch (Exception e) {
+                                report("FAIL: encrypted command or media snapshot (" + e.getClass().getSimpleName() + ")");
+                                channel.close();
+                                channel = null;
+                                pendingFrame = null;
+                            }
+                        }
+                        respond(device, id, status, null);
+                        return;
+                    }
                     boolean valid = device.equals(peer) && !prepared && responseNeeded && offset == 0
                             && ProbeAuth.AUTH.equals(characteristic.getUuid()) && copy.length == ProbeAuth.SIZE;
                     int status = BluetoothGatt.GATT_FAILURE;
@@ -233,8 +295,15 @@ public final class PhoneProbeActivity extends Activity {
                         authenticated = MessageDigest.isEqual(copy,
                                 ProbeAuth.proof(key, phoneNonce, karooNonce, false));
                         phase = 4;
-                        if (authenticated) status = BluetoothGatt.GATT_SUCCESS;
-                        else report("FAIL: Karoo proof mismatch");
+                        if (authenticated) {
+                            try {
+                                if (music) channel = new MediaChannel(key, phoneNonce, karooNonce, true);
+                                status = BluetoothGatt.GATT_SUCCESS;
+                            } catch (GeneralSecurityException e) {
+                                authenticated = false;
+                                report("FAIL: session key derivation");
+                            }
+                        } else report("FAIL: Karoo proof mismatch");
                     }
                     if (responseNeeded && respond(device, id, status, null) && authenticated)
                         report("PASS: Karoo proved possession of test key");
@@ -254,6 +323,10 @@ public final class PhoneProbeActivity extends Activity {
 
     private void clearPeer() {
         peer = null;
+        if (channel != null) channel.close();
+        channel = null;
+        pendingFrame = null;
+        frameOffset = 0;
         phoneNonce = karooNonce = null;
         phase = 0;
     }
@@ -278,6 +351,7 @@ public final class PhoneProbeActivity extends Activity {
         key = null;
         keyView.setText("");
         start.setEnabled(true);
+        startMusic.setEnabled(true);
         report(reason);
     }
 
