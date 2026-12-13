@@ -83,9 +83,15 @@ public final class MediaChannel {
     public static final class FrameReader {
         private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         private int expected = -1;
+        private final int chunkSize;
+        public FrameReader() { this(CHUNK); }
+        public FrameReader(int chunkSize) {
+            if (chunkSize < CHUNK || chunkSize > 244) throw new IllegalArgumentException("chunk size");
+            this.chunkSize = chunkSize;
+        }
 
         public byte[] add(byte[] chunk) throws GeneralSecurityException {
-            if (chunk.length == 0 || chunk.length > CHUNK || buffer.size() + chunk.length > MAX_SEALED + 2)
+            if (chunk.length == 0 || chunk.length > chunkSize || buffer.size() + chunk.length > MAX_SEALED + 2)
                 throw new GeneralSecurityException("invalid chunk");
             buffer.write(chunk, 0, chunk.length);
             byte[] bytes = buffer.toByteArray();
@@ -95,7 +101,7 @@ public final class MediaChannel {
                     throw new GeneralSecurityException("invalid length");
             }
             if (expected < 0 || bytes.length < expected + 2) {
-                if (chunk.length != CHUNK) throw new GeneralSecurityException("short intermediate chunk");
+                if (chunk.length != chunkSize) throw new GeneralSecurityException("short intermediate chunk");
                 return null;
             }
             if (bytes.length != expected + 2) throw new GeneralSecurityException("trailing data");

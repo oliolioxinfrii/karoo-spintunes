@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -13,6 +14,8 @@
             <meta-data android:name="io.hammerhead.karooext.EXTENSION_INFO"
                 android:resource="@xml/field_probe_extension" />
         </service>
+        <service android:name=".MusicDisplayService" android:exported="false" android:stopWithTask="false" />
+        <activity android:name=".MusicDisplayActivity" android:exported="false" />
         <activity android:name=".ScanProbeActivity" android:exported="false" />
         <activity android:name=".MediaProbeActivity" android:exported="false" />
         <activity android:name=".ProbeActivity" android:exported="true">

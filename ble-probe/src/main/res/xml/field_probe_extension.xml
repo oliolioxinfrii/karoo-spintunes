@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ExtensionInfo displayName="Karoo Display Probe" icon="@drawable/field_probe_icon"
+<ExtensionInfo displayName="Karoo Music Display" icon="@drawable/field_probe_icon"
     id="karoo-display-probe" scansDevices="false">
-    <DataType description="Reports allocated grid and pixel dimensions"
-        displayName="Music field size test" graphical="true"
-        icon="@drawable/field_probe_icon" typeId="field-size" />
+    <DataType description="Read-only now playing artwork and track information"
+        displayName="Music display" graphical="true" icon="@drawable/field_probe_icon" typeId="music" />
 </ExtensionInfo>

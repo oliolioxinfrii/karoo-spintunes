@@ -7,7 +7,6 @@ import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.os.SystemClock;
-import io.karoomedia.protocol.MediaChannel;
 import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 
@@ -31,15 +30,15 @@ final class MediaAccess {
         return selected;
     }
 
-    static byte[] execute(Context context, int command, ArtworkProbe artwork) throws Exception {
+    static byte[] execute(Context context, ArtworkProbe artwork, ArtworkCache cache) throws Exception {
         MediaController controller = null;
         String result = "snapshot";
         try {
             controller = select(context);
         } catch (SecurityException e) { result = "Media access denied"; }
         MediaMetadata metadata = controller == null ? null : controller.getMetadata();
-        if (command != MediaChannel.REFRESH) result = "Read-only display; playback command ignored";
-        else artwork.inspect(context, metadata);
+        artwork.inspect(context, metadata);
+        cache.update(metadata);
         PlaybackState state = controller == null ? null : controller.getPlaybackState();
         long duration = metadata != null && metadata.containsKey(MediaMetadata.METADATA_KEY_DURATION)
                 ? metadata.getLong(MediaMetadata.METADATA_KEY_DURATION) : -1;
@@ -57,6 +56,7 @@ final class MediaAccess {
         snapshot.put("duration", duration);
         snapshot.put("actions", 0); // Retain the existing wire schema; never advertise controls.
         snapshot.put("result", result);
+        cache.describe(snapshot);
         return snapshot.toString().getBytes(StandardCharsets.UTF_8);
     }
 

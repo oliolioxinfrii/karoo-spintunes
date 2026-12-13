@@ -1,0 +1,57 @@
+package io.karoomedia.bleprobe;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.*;
+import android.widget.*;
+
+public final class MusicDisplayActivity extends Activity {
+    private final Handler h=new Handler(Looper.getMainLooper());
+    private ImageView preview;
+    private TextView status;
+    private Button start,stop;
+    private Spinner size;
+    private Switch theme;
+    private final int[][] dimensions={{240,240},{480,120},{480,240},{480,360},{480,720}};
+    private final Runnable update=new Runnable(){
+        @Override public void run(){
+            render();h.postDelayed(this,1100);
+        }
+    };
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
+        start=new Button(this);start.setText("Connect music display");
+        start.setOnClickListener(v->{
+            if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;}
+            startForegroundService(new Intent(this,MusicDisplayService.class).setAction(MusicDisplayService.START));
+        });layout.addView(start);
+        stop=new Button(this);stop.setText("Stop connection");stop.setOnClickListener(v->stopService(new Intent(this,MusicDisplayService.class)));layout.addView(stop);
+        status=new TextView(this);layout.addView(status);
+        theme=new Switch(this);theme.setText("Dark ride theme");theme.setChecked(getSharedPreferences("music_display",MODE_PRIVATE).getBoolean("dark",false));
+        theme.setOnCheckedChangeListener((v,on)->{getSharedPreferences("music_display",MODE_PRIVATE).edit().putBoolean("dark",on).apply();render();});
+        layout.addView(theme);
+        size=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
+                new String[]{"Small square","Compact wide","Medium wide","Half page","Full page"});
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);size.setAdapter(a);size.setSelection(4);layout.addView(size);
+        TextView hint=new TextView(this);hint.setText("Live native preview. For ride use, add Music display in the profile editor; the connection stays active.");layout.addView(hint);
+        preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setAdjustViewBounds(true);
+        layout.addView(preview,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
+        size.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,android.view.View view,int pos,long id){render();}
+            @Override public void onNothingSelected(AdapterView<?> parent){}
+        });
+    }
+    private void render(){
+        if(preview==null)return;int n=Math.max(0,size.getSelectedItemPosition());
+        start.setEnabled(!MusicDisplayService.running);stop.setEnabled(MusicDisplayService.running);
+        status.setText(MusicDisplayService.message);
+        preview.setImageBitmap(MusicFieldRenderer.render(dimensions[n][0],dimensions[n][1],
+                MusicFieldRenderer.Kind.values()[n],DisplayState.current,theme.isChecked()));
+    }
+    @Override protected void onResume(){super.onResume();h.removeCallbacks(update);h.post(update);}
+    @Override protected void onPause(){h.removeCallbacks(update);super.onPause();}
+}

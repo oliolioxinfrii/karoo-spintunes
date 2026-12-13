@@ -29,6 +29,7 @@ import android.util.Log;
 import io.karoomedia.protocol.ProbeAuth;
 import io.karoomedia.protocol.ProbeKey;
 import io.karoomedia.protocol.MediaChannel;
+import io.karoomedia.protocol.ArtworkWire;
 import java.security.GeneralSecurityException;
 import android.content.Intent;
 import android.app.NotificationManager;
@@ -49,6 +50,8 @@ public final class PhoneBridgeService extends Service {
     static final String STOP = "io.karoomedia.phoneprobe.STOP";
     static final String MUSIC = "music";
     private ArtworkProbe artwork;
+    private final ArtworkCache artCache = new ArtworkCache();
+    private int chunkSize = MediaChannel.CHUNK;
     private static final String CHANNEL_ID = "karoo_connection";
     private static final int NOTIFICATION_ID = 11;
     private static final ArrayDeque<String> lines = new ArrayDeque<>();
@@ -104,7 +107,7 @@ public final class PhoneBridgeService extends Service {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
             report("PASS: connectedDevice foreground service started");
             artwork = new ArtworkProbe();
-            if (music) report("Read-only music display; artwork inventory enabled");
+            if (music) report("Read-only music display V2; artwork transfer enabled");
             startTest();
         } catch (RuntimeException e) {
             finishTest("FAIL: foreground service start: " + e.getClass().getSimpleName());
@@ -175,7 +178,7 @@ public final class PhoneBridgeService extends Service {
             service.addCharacteristic(new BluetoothGattCharacteristic(ProbeAuth.AUTH,
                     BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE,
                     BluetoothGattCharacteristic.PERMISSION_READ | BluetoothGattCharacteristic.PERMISSION_WRITE));
-            if (music) service.addCharacteristic(new BluetoothGattCharacteristic(MediaChannel.DATA,
+            if (music) service.addCharacteristic(new BluetoothGattCharacteristic(ArtworkWire.DATA,
                     BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE,
                     BluetoothGattCharacteristic.PERMISSION_READ | BluetoothGattCharacteristic.PERMISSION_WRITE));
             if (!server.addService(service)) { finishTest("FAIL: addService rejected"); return; }
@@ -237,14 +240,22 @@ public final class PhoneBridgeService extends Service {
                 });
             }
 
+            @Override public void onMtuChanged(BluetoothDevice device, int mtu) {
+                handler.post(() -> {
+                    if (attempt != generation || !device.equals(peer)) return;
+                    chunkSize = ArtworkWire.chunk(mtu);
+                    report("Negotiated ATT MTU=" + mtu + " chunk=" + chunkSize);
+                });
+            }
+
             @Override public void onCharacteristicReadRequest(BluetoothDevice device, int id, int offset,
                     BluetoothGattCharacteristic characteristic) {
                 handler.post(() -> {
                     if (attempt != generation || server == null) return;
-                    if (MediaChannel.DATA.equals(characteristic.getUuid())) {
+                    if (ArtworkWire.DATA.equals(characteristic.getUuid())) {
                         byte[] chunk = null;
                         if (offset == 0 && device.equals(peer) && channel != null && pendingFrame != null) {
-                            int end = Math.min(frameOffset + MediaChannel.CHUNK, pendingFrame.length);
+                            int end = Math.min(frameOffset + chunkSize, pendingFrame.length);
                             chunk = Arrays.copyOfRange(pendingFrame, frameOffset, end);
                             frameOffset = end;
                             if (end == pendingFrame.length) { pendingFrame = null; frameOffset = 0; }
@@ -276,22 +287,25 @@ public final class PhoneBridgeService extends Service {
                 byte[] copy = value == null ? new byte[0] : value.clone();
                 handler.post(() -> {
                     if (attempt != generation || server == null) return;
-                    if (MediaChannel.DATA.equals(characteristic.getUuid())) {
+                    if (ArtworkWire.DATA.equals(characteristic.getUuid())) {
                         if (!responseNeeded) return;
                         int status = BluetoothGatt.GATT_FAILURE;
                         if (device.equals(peer) && channel != null && !prepared && offset == 0 && pendingFrame == null) {
                             try {
-                                if (copy.length != 17) throw new GeneralSecurityException("command size");
+                                if (copy.length != 17 && copy.length != 18)
+                                    throw new GeneralSecurityException("request size");
                                 byte[] command = channel.open(copy);
-                                if (command.length != 1 || !MediaChannel.validCommand(command[0]))
-                                    throw new GeneralSecurityException("command type");
-                                byte[] snapshot = MediaAccess.execute(PhoneBridgeService.this, command[0], artwork);
-                                pendingFrame = MediaChannel.frame(channel.seal(snapshot));
+                                byte[] response;
+                                if (command.length == 1 && command[0] == ArtworkWire.REFRESH) {
+                                    response = MediaAccess.execute(PhoneBridgeService.this, artwork, artCache);
+                                    if (++snapshots == 1 || snapshots % 10 == 0)
+                                        report("Encrypted media snapshots prepared: " + snapshots);
+                                } else if (command.length == 2 && command[0] == ArtworkWire.ART_BLOCK) {
+                                    response = artCache.block(command[1] & 255);
+                                } else throw new GeneralSecurityException("read-only request type");
+                                pendingFrame = MediaChannel.frame(channel.seal(response));
                                 frameOffset = 0;
                                 status = BluetoothGatt.GATT_SUCCESS;
-                                if (command[0] != MediaChannel.REFRESH) report("Ignored playback request in read-only mode: " + command[0]);
-                                if (++snapshots == 1 || snapshots % 10 == 0)
-                                    report("Encrypted media snapshots prepared: " + snapshots);
                             } catch (Exception e) {
                                 report("FAIL: encrypted command or media snapshot (" + e.getClass().getSimpleName() + ")");
                                 channel.close();
@@ -342,6 +356,8 @@ public final class PhoneBridgeService extends Service {
 
     private void clearPeer() {
         peer = null;
+        chunkSize = MediaChannel.CHUNK;
+        artCache.clear();
         if (channel != null) channel.close();
         channel = null;
         pendingFrame = null;

@@ -1,6 +1,6 @@
 package io.karoomedia.bleprobe;
 
-import android.app.Activity;
+import android.content.Context;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.os.Handler;
@@ -14,7 +14,7 @@ import kotlin.Unit;
 
 /** Holds one Karoo Bluetooth resource while a foreground diagnostic is running. */
 final class BluetoothLease {
-    private final Activity activity;
+    private final Context activity;
     private final String id;
     private final Consumer<String> report;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -23,7 +23,7 @@ final class BluetoothLease {
     private boolean ready;
     private int generation;
 
-    BluetoothLease(Activity activity, String id, Consumer<String> report) {
+    BluetoothLease(Context activity, String id, Consumer<String> report) {
         this.activity = activity;
         this.id = id;
         this.report = report;
