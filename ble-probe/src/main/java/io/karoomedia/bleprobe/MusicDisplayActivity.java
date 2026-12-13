@@ -9,6 +9,7 @@ import android.view.View;
 import android.widget.*;
 import io.karoomedia.protocol.PairingStore;
 import io.karoomedia.protocol.PairingUi;
+import io.karoomedia.protocol.MusicUi;
 
 /** Rider-facing setup; the ride field itself never contains debug output or controls. */
 public final class MusicDisplayActivity extends Activity {
@@ -31,20 +32,22 @@ public final class MusicDisplayActivity extends Activity {
     };
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView label(LinearLayout l,String text,int size){
-        TextView t=new TextView(this);t.setText(text);t.setTextSize(size);t.setPadding(0,dp(6),0,dp(6));l.addView(t);return t;
+        return MusicUi.label(l,text,size);
     }
     private Button button(LinearLayout l,String text,Runnable action){
-        Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setOnClickListener(v->action.run());l.addView(b);return b;
+        Button b=new Button(this);b.setText(text);b.setOnClickListener(v->action.run());
+        MusicUi.button(b,false,MusicUi.TEAL);MusicUi.addButton(l,b);return b;
     }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
-        ScrollView scroll=new ScrollView(this);LinearLayout layout=new LinearLayout(this);
+        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(MusicUi.BG);LinearLayout layout=new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);layout.setPadding(dp(16),dp(12),dp(16),dp(16));
         scroll.addView(layout);setContentView(scroll);
-        label(layout,"Karoo Music",24);
-        status=label(layout,"",17);
+        MusicUi.header(layout,R.drawable.ic_karoo_music,"Karoo Music","Music display");
+        LinearLayout connection=MusicUi.card(layout);
+        status=label(connection,"",18);
         pairing=new PairingUi(this,()->MusicDisplayService.running);
-        pair=button(layout,"Manage pairing",()->pairing.open(true));
+        pair=button(connection,"Manage pairing",()->pairing.open(true));
         automatic=new Switch(this);automatic.setText("Connect from ride fields");
         automatic.setChecked(MusicDemand.enabled(this));
         automatic.setOnCheckedChangeListener((v,on)->{
@@ -54,11 +57,12 @@ public final class MusicDisplayActivity extends Activity {
                 requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;
             }
             if(on)MusicDemand.enable(this);else{manual=false;MusicDemand.disable(this);}
-        });layout.addView(automatic);
+        });connection.addView(automatic);
+        LinearLayout display=MusicUi.card(layout);label(display,"Display",18);
         theme=new Switch(this);theme.setText("Dark ride theme");theme.setChecked(getSharedPreferences("music_display",MODE_PRIVATE).getBoolean("dark",false));
         theme.setOnCheckedChangeListener((v,on)->{getSharedPreferences("music_display",MODE_PRIVATE).edit().putBoolean("dark",on).apply();render();});
-        layout.addView(theme);
-        label(layout,"Start a ride connection on your phone (app or Quick Settings tile), then open a ride page with Music display.",14);
+        display.addView(theme);
+        label(layout,"Start Karoo Music on your phone, then open a ride page with the music field.",14);
         advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);
         button(layout,"Preview & diagnostics",()->{
             boolean show=advanced.getVisibility()!=View.VISIBLE;

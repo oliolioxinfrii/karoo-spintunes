@@ -70,7 +70,7 @@ public final class MusicDisplayService extends Service {
             nm.createNotificationChannel(new NotificationChannel("music_display","Music display",NotificationManager.IMPORTANCE_LOW));
             PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MusicDisplayActivity.class),PendingIntent.FLAG_UPDATE_CURRENT);
             PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,MusicDisplayService.class).setAction(STOP),PendingIntent.FLAG_UPDATE_CURRENT);
-            startForeground(21,new Notification.Builder(this,"music_display").setSmallIcon(android.R.drawable.ic_media_play)
+            startForeground(21,new Notification.Builder(this,"music_display").setSmallIcon(R.drawable.ic_music_notification)
                     .setContentTitle("Karoo music display").setContentText("Read-only phone connection").setContentIntent(open)
                     .setOngoing(true).addAction(new Notification.Action.Builder(null,"Stop",stop).build()).build());
             backoff.reset();

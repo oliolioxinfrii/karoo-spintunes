@@ -10,10 +10,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <application android:label="Karoo Music" android:allowBackup="false"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:icon="@drawable/ic_karoo_music" android:roundIcon="@drawable/ic_karoo_music"
+        android:theme="@style/KarooMusicTheme">
         <receiver android:name=".RideExpiryReceiver" android:exported="false" />
         <service android:name=".RideTileService" android:label="Karoo Music"
-            android:icon="@android:drawable/ic_media_play" android:exported="true"
+            android:icon="@drawable/ic_tile_off" android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
             <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
@@ -32,6 +33,10 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
     </application>

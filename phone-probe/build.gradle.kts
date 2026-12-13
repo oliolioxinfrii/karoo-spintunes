@@ -8,8 +8,8 @@ android {
         applicationId = "io.karoomedia.phoneprobe"
         minSdk = 31
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.14"
+        versionCode = 15
+        versionName = "0.15"
     }
     sourceSets.getByName("main").java.srcDir("../probe-shared/src/main/java")
     compileOptions {

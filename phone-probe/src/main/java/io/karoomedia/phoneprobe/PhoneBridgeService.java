@@ -148,6 +148,10 @@ public final class PhoneBridgeService extends Service {
         if (running) return START_NOT_STICKY;
         if (intent==null){stopSelf();return START_NOT_STICKY;}
         music = intent.getBooleanExtra(MUSIC, false);
+        if(music&&!PhoneAvailability.acceptStart(intent)){
+            // A canceled or stale start must never leave advertising running.
+            stopSelf();PhoneAvailability.serviceEnded(this);return START_NOT_STICKY;
+        }
         lines.clear();
         running = true;active=this;connected=false;
         status=music?"Waiting for Karoo":"Diagnostic running";
@@ -167,7 +171,7 @@ public final class PhoneBridgeService extends Service {
                     new Intent(this, PhoneBridgeService.class).setAction(STOP),
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification notification = new Notification.Builder(this, CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setSmallIcon(R.drawable.ic_tile_off)
                     .setContentTitle(music ? "Karoo music display" : "Karoo authentication test")
                     .setContentText(music ? "Ride connection active; automatically stops when idle" : "Bluetooth diagnostic running")
                     .setContentIntent(open)
@@ -609,7 +613,7 @@ public final class PhoneBridgeService extends Service {
     }
     private void releaseResources(){
         running=false;connected=false;active=null;window=null;cancelDeadline();
-        releaseTransport();RideTileService.refresh(this);
+        releaseTransport();PhoneAvailability.serviceEnded(this);
     }
 
     private void finishTest(String reason) {
