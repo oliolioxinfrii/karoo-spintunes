@@ -34,6 +34,10 @@ final class MusicDemand {
         Log.i(TAG,"Automatic ride-field connection disabled");
     }
     static void manualStart(Context c){app=c.getApplicationContext();manual=true;h.removeCallbacks(idle);ensure();}
+    static void endManual(){
+        manual=false;
+        if(views==0){h.removeCallbacks(idle);h.postDelayed(idle,30000);}
+    }
     private static void ensure(){
         if(app==null||MusicDisplayService.running)return;
         if(!PairingStore.exists(app)){DisplayState.current=DisplayState.empty("Pair phone first");return;}

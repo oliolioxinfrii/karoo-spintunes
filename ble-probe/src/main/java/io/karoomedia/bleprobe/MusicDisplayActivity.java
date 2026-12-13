@@ -5,44 +5,47 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.*;
+import android.view.View;
 import android.widget.*;
 import io.karoomedia.protocol.PairingStore;
 import io.karoomedia.protocol.PairingUi;
 
+/** Rider-facing setup; the ride field itself never contains debug output or controls. */
 public final class MusicDisplayActivity extends Activity {
     private final Handler h=new Handler(Looper.getMainLooper());
-    private ImageView preview;
-    private TextView status;
-    private Button start,stop,pair;
-    private PairingUi pairing;
-    private Spinner size;
+    private TextView status,details;
+    private Button pair,connect;
     private Switch theme,automatic;
-    private boolean updatingSwitch;
+    private Spinner size;
+    private ImageView preview;
+    private LinearLayout advanced;
+    private PairingUi pairing;
+    private boolean updatingSwitch,manual;
     private DisplayState last;
     private int lastSize=-1;
     private boolean lastTheme,lastStale;
     private long lastTick=Long.MIN_VALUE;
     private final int[][] dimensions={{240,240},{480,120},{480,240},{480,360},{480,720}};
     private final Runnable update=new Runnable(){
-        @Override public void run(){
-            render();h.postDelayed(this,1100);
-        }
+        @Override public void run(){render();h.postDelayed(this,1100);}
     };
-    @Override public void onCreate(Bundle b){
-        super.onCreate(b);
-        LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
+    private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private TextView label(LinearLayout l,String text,int size){
+        TextView t=new TextView(this);t.setText(text);t.setTextSize(size);t.setPadding(0,dp(6),0,dp(6));l.addView(t);return t;
+    }
+    private Button button(LinearLayout l,String text,Runnable action){
+        Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setOnClickListener(v->action.run());l.addView(b);return b;
+    }
+    @Override public void onCreate(Bundle saved){
+        super.onCreate(saved);
+        ScrollView scroll=new ScrollView(this);LinearLayout layout=new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);layout.setPadding(dp(16),dp(12),dp(16),dp(16));
+        scroll.addView(layout);setContentView(scroll);
+        label(layout,"Karoo Music",24);
+        status=label(layout,"",17);
         pairing=new PairingUi(this,()->MusicDisplayService.running);
-        pair=new Button(this);pair.setText("Pair / forget");
-        pair.setOnClickListener(v->pairing.open(true));layout.addView(pair);
-        start=new Button(this);start.setText("Connect music display");
-        start.setOnClickListener(v->{
-            if(!PairingStore.exists(this)){pairing.open(true);return;}
-            if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
-                requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;}
-            MusicDemand.manualStart(this);
-        });layout.addView(start);
-        stop=new Button(this);stop.setText("Stop / disable automatic connection");stop.setOnClickListener(v->MusicDemand.disable(this));layout.addView(stop);
-        automatic=new Switch(this);automatic.setText("Automatic ride-field connection");
+        pair=button(layout,"Manage pairing",()->pairing.open(true));
+        automatic=new Switch(this);automatic.setText("Connect from ride fields");
         automatic.setChecked(MusicDemand.enabled(this));
         automatic.setOnCheckedChangeListener((v,on)->{
             if(updatingSwitch)return;
@@ -50,36 +53,67 @@ public final class MusicDisplayActivity extends Activity {
                 updatingSwitch=true;automatic.setChecked(false);updatingSwitch=false;
                 requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;
             }
-            if(on)MusicDemand.enable(this);else MusicDemand.disable(this);
+            if(on)MusicDemand.enable(this);else{manual=false;MusicDemand.disable(this);}
         });layout.addView(automatic);
-        status=new TextView(this);layout.addView(status);
         theme=new Switch(this);theme.setText("Dark ride theme");theme.setChecked(getSharedPreferences("music_display",MODE_PRIVATE).getBoolean("dark",false));
         theme.setOnCheckedChangeListener((v,on)->{getSharedPreferences("music_display",MODE_PRIVATE).edit().putBoolean("dark",on).apply();render();});
         layout.addView(theme);
+        label(layout,"Start a ride connection on your phone (app or Quick Settings tile), then open a ride page with Music display.",14);
+        advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);
+        button(layout,"Preview & diagnostics",()->{
+            boolean show=advanced.getVisibility()!=View.VISIBLE;
+            advanced.setVisibility(show?View.VISIBLE:View.GONE);
+            if(!show&&manual){manual=false;MusicDemand.endManual();}
+            if(show){last=null;render();}
+        });
+        layout.addView(advanced);advanced.setVisibility(View.GONE);
+        connect=button(advanced,"Connect preview",()->{
+            if(manual){manual=false;MusicDemand.endManual();return;}
+            if(!PairingStore.exists(this)){pairing.open(true);return;}
+            if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;
+            }
+            manual=true;MusicDemand.manualStart(this);
+        });
+        details=label(advanced,"",12);
         size=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
                 new String[]{"Small square","Compact wide","Medium wide","Half page","Full page"});
-        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);size.setAdapter(a);size.setSelection(4);layout.addView(size);
-        TextView hint=new TextView(this);hint.setText("Live native preview. Add Music display to a ride profile. With automatic connection enabled, live fields connect on demand; editor previews do not connect.");layout.addView(hint);
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);size.setAdapter(a);size.setSelection(4);advanced.addView(size);
         preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setAdjustViewBounds(true);
-        layout.addView(preview,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
+        advanced.addView(preview,new LinearLayout.LayoutParams(-1,dp(320)));
         size.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> parent,android.view.View view,int pos,long id){render();}
-            @Override public void onNothingSelected(AdapterView<?> parent){}
+            @Override public void onItemSelected(AdapterView<?> p,View v,int pos,long id){render();}
+            @Override public void onNothingSelected(AdapterView<?> p){}
         });
+        button(advanced,"Open BLE diagnostics",()->startActivity(new Intent(this,ProbeActivity.class)));
+        render();
     }
     private void render(){
-        if(preview==null)return;int n=Math.max(0,size.getSelectedItemPosition());
+        if(preview==null)return;
         boolean running=MusicDisplayService.running,saved=PairingStore.exists(this);
-        start.setEnabled(!running&&saved);stop.setEnabled(running||MusicDemand.enabled(this));pair.setEnabled(!running);
+        DisplayState state=DisplayState.current;
+        status.setText((saved?"Paired":"Not paired")+"\n"+(running?state.friendlyStatus():"Ready for ride"));
+        pair.setEnabled(!running);
         updatingSwitch=true;automatic.setChecked(MusicDemand.enabled(this));updatingSwitch=false;
-        status.setText((saved?"Pairing credential saved":"No saved pairing — select Pair / forget")+"\n"+MusicDisplayService.message);
-        DisplayState state=DisplayState.current;MusicFieldRenderer.Kind kind=MusicFieldRenderer.Kind.values()[n];
+        if(advanced.getVisibility()!=View.VISIBLE)return;
+        connect.setText(manual?"Stop preview connection":"Connect preview");
+        details.setText(MusicDisplayService.message);
+        int n=Math.max(0,size.getSelectedItemPosition());
+        MusicFieldRenderer.Kind kind=MusicFieldRenderer.Kind.values()[n];
         boolean dark=theme.isChecked(),stale=state.stale();long tick=state.progressTick(kind);
         if(state!=last||n!=lastSize||dark!=lastTheme||stale!=lastStale||tick!=lastTick){
             preview.setImageBitmap(MusicFieldRenderer.render(dimensions[n][0],dimensions[n][1],kind,state,dark));
             last=state;lastSize=n;lastTheme=dark;lastStale=stale;lastTick=tick;
         }
     }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(request,permissions,results);
+        if(request==1&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)MusicDemand.enable(this);
+    }
     @Override protected void onResume(){super.onResume();h.removeCallbacks(update);h.post(update);}
-    @Override protected void onPause(){h.removeCallbacks(update);if(pairing!=null)pairing.close();super.onPause();}
+    @Override protected void onPause(){
+        h.removeCallbacks(update);if(pairing!=null)pairing.close();
+        if(manual){manual=false;MusicDemand.endManual();}
+        super.onPause();
+    }
 }

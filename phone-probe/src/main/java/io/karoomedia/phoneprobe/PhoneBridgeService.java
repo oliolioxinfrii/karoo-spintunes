@@ -2,6 +2,8 @@ package io.karoomedia.phoneprobe;
 
 import android.Manifest;
 import android.app.Service;
+import android.app.AlarmManager;
+import io.karoomedia.protocol.RideWindow;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.PendingIntent;
@@ -64,6 +66,53 @@ public final class PhoneBridgeService extends Service {
     private static final ArrayDeque<String> lines = new ArrayDeque<>();
     // Activity and service use the same process and main thread.
     static boolean running;
+    static boolean connected;
+    static long deadline;
+    static String status="Inactive";
+    private static PhoneBridgeService active;
+    private RideWindow window;
+    private final Handler timer=new Handler(Looper.getMainLooper());
+    private final Runnable expire=this::checkDeadline;
+    static void alarmFired(){if(active!=null)active.checkDeadline();}
+    private PendingIntent expiryIntent(){
+        return PendingIntent.getBroadcast(this,41,new Intent(this,RideExpiryReceiver.class),
+                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    }
+    private void cancelDeadline(){
+        timer.removeCallbacks(expire);
+        getSystemService(AlarmManager.class).cancel(expiryIntent());
+        deadline=0;
+    }
+    private void scheduleDeadline(){
+        if(window==null)return;
+        cancelDeadline();deadline=window.deadline();
+        long left=Math.max(0,deadline-SystemClock.elapsedRealtime());
+        timer.postDelayed(expire,left);
+        getSystemService(AlarmManager.class).setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,deadline,expiryIntent());
+    }
+    private void checkDeadline(){
+        if(running&&window!=null){
+            if(window.expired(SystemClock.elapsedRealtime()))finishTest("Ride connection timed out");
+            else scheduleDeadline();
+        }
+    }
+    private boolean expired(){
+        if(window!=null&&window.expired(SystemClock.elapsedRealtime())){
+            finishTest("Ride connection timed out");return true;
+        }
+        return false;
+    }
+    private void markConnected(){
+        if(window==null||connected)return;
+        window.connected();connected=true;status="Connected";
+        scheduleDeadline();RideTileService.refresh(this);
+        // Keep the proven GATT server, but no longer advertise once a valid snapshot is requested.
+        if(advertiser!=null&&advertisement!=null){
+            try{advertiser.stopAdvertising(advertisement);advertisement=null;report("Advertising stopped while connected");}
+            catch(RuntimeException e){report("FAIL: stop advertising "+e.getClass().getSimpleName());}
+        }
+    }
     private int snapshots;
     static String messages() { return String.join("\n", lines); }
     private boolean music;
@@ -89,21 +138,22 @@ public final class PhoneBridgeService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && STOP.equals(intent.getAction())) {
-            PhoneAvailability.setEnabled(this,false);
-            finishTest("Stopped; automatic availability disabled");
+            finishTest("Stopped");
             return START_NOT_STICKY;
         }
         if (intent != null && !START.equals(intent.getAction())) {
             if (!running) stopSelf();
             return START_NOT_STICKY;
         }
-        if (running) return music ? START_STICKY : START_NOT_STICKY;
-        music = intent == null || intent.getBooleanExtra(MUSIC, false);
-        if (music && !PhoneAvailability.enabled(this)) {
-            stopSelf();return START_NOT_STICKY;
-        }
+        if (running) return START_NOT_STICKY;
+        if (intent==null){stopSelf();return START_NOT_STICKY;}
+        music = intent.getBooleanExtra(MUSIC, false);
         lines.clear();
-        running = true;
+        running = true;active=this;connected=false;
+        status=music?"Waiting for Karoo":"Diagnostic running";
+        if(music)window=new RideWindow(SystemClock.elapsedRealtime(),
+                PhoneAvailability.timeoutMinutes(this)*60000L,PhoneAvailability.limitHours(this)*3600000L);
+        RideTileService.refresh(this);
         backoff.reset();
         snapshots = 0;
         try {
@@ -119,7 +169,7 @@ public final class PhoneBridgeService extends Service {
             Notification notification = new Notification.Builder(this, CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_media_play)
                     .setContentTitle(music ? "Karoo music display" : "Karoo authentication test")
-                    .setContentText(music ? "Available for your Karoo; Stop disables automatic availability" : "Bluetooth diagnostic running")
+                    .setContentText(music ? "Ride connection active; automatically stops when idle" : "Bluetooth diagnostic running")
                     .setContentIntent(open)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
@@ -128,12 +178,12 @@ public final class PhoneBridgeService extends Service {
                     .build();
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
             report("PASS: connectedDevice foreground service started");
-            if (music) report("Read-only music display V4; event-driven availability enabled");
+            if (music){report("Read-only music display V4; timed ride connection");scheduleDeadline();}
             startTest();
         } catch (RuntimeException e) {
             finishTest("FAIL: foreground service start: " + e.getClass().getSimpleName());
         }
-        return running && music ? START_STICKY : START_NOT_STICKY;
+        return START_NOT_STICKY;
     }
 
     private void report(String message) {
@@ -144,7 +194,7 @@ public final class PhoneBridgeService extends Service {
 
     private final Runnable health = new Runnable() {
         @Override public void run() {
-            if (!running) return;
+            if (!running||expired()) return;
             try {
                 BluetoothManager manager = getSystemService(BluetoothManager.class);
                 BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
@@ -168,8 +218,7 @@ public final class PhoneBridgeService extends Service {
     };
 
     private void startTest() {
-        if(!running)return;
-        if(music && !PhoneAvailability.enabled(this)){finishTest("Automatic availability disabled");return;}
+        if(!running||expired())return;
         for (String permission : PERMISSIONS) {
             if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
                 finishTest("FAIL: Nearby devices permission missing");
@@ -230,7 +279,7 @@ public final class PhoneBridgeService extends Service {
             }
             if (!server.addService(service)) { recover("FAIL: addService rejected"); return; }
             handler.postDelayed(() -> {
-                if (attempt == generation && !advertising) recover("FAIL: advertising setup timed out");
+                if (attempt == generation && !advertising && !connected) recover("FAIL: advertising setup timed out");
             }, 15000);
             if (!music) handler.postDelayed(() -> {
                 if (attempt == generation) finishTest("Five-minute authentication test window complete");
@@ -256,7 +305,7 @@ public final class PhoneBridgeService extends Service {
         };
         try {
             advertiser.startAdvertising(new AdvertiseSettings.Builder()
-                            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                            .setAdvertiseMode(music?AdvertiseSettings.ADVERTISE_MODE_LOW_POWER:AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
                             .setConnectable(true).build(),
                     new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(ProbeAuth.SERVICE)).build(),
                     advertisement);
@@ -383,6 +432,7 @@ public final class PhoneBridgeService extends Service {
                 byte[] copy = value == null ? new byte[0] : value.clone();
                 handler.post(() -> {
                     if (attempt != generation || server == null) return;
+                    if(expired())return;
                     if (ArtworkWire.DATA.equals(characteristic.getUuid())) {
                         if (!responseNeeded) return;
                         int status = BluetoothGatt.GATT_FAILURE;
@@ -415,7 +465,10 @@ public final class PhoneBridgeService extends Service {
                             }
                         }
                         if (respond(device, id, status, null)) {
-                            if(status == BluetoothGatt.GATT_SUCCESS)pumpNotification();
+                            if(status == BluetoothGatt.GATT_SUCCESS){
+                                if(music&&signalSubscribed)markConnected();
+                                pumpNotification();
+                            }
                             else if(music && device.equals(peer))recover("FAIL: peer request rejected");
                         }
                         return;
@@ -459,7 +512,7 @@ public final class PhoneBridgeService extends Service {
     // Clear the frame after its last chunk is accepted; a new request may queue a
     // frame before the last callback, but cannot send until that callback arrives.
     private void mediaChanged(){
-        if(!running||!signalSubscribed||channel==null)return;
+        if(!running||expired()||!signalSubscribed||channel==null)return;
         signalPending=true;pumpNotification();
     }
     private void pumpNotification() {
@@ -543,18 +596,24 @@ public final class PhoneBridgeService extends Service {
 
     private void recover(String reason){
         if(!running)return;
-        if(!music||!PhoneAvailability.enabled(this)){finishTest(reason);return;}
+        if(!music){finishTest(reason);return;}
+        if(expired())return;
+        if(connected){
+            window.disconnected(SystemClock.elapsedRealtime());connected=false;status="Reconnecting";
+            scheduleDeadline();RideTileService.refresh(this);
+        }
         releaseTransport();
         long delay=backoff.nextMillis();
         report(reason+"; restarting transport in "+delay/1000+" s");
         handler.postDelayed(restartTransport,delay);
     }
     private void releaseResources(){
-        running=false;
-        releaseTransport();
+        running=false;connected=false;active=null;window=null;cancelDeadline();
+        releaseTransport();RideTileService.refresh(this);
     }
 
     private void finishTest(String reason) {
+        status=reason;
         releaseResources();
         report(reason);
         stopForeground(STOP_FOREGROUND_REMOVE);
@@ -563,6 +622,7 @@ public final class PhoneBridgeService extends Service {
 
     @Override public void onDestroy() {
         if (running) {
+            status="Inactive";
             releaseResources();
             report("Service destroyed; Bluetooth resources released");
         }

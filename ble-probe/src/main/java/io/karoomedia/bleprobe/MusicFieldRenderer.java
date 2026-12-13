@@ -70,7 +70,7 @@ final class MusicFieldRenderer {
     private static String time(long ms){if(ms<0)return "--:--";long sec=ms/1000;return String.format(Locale.ROOT,"%d:%02d",sec/60,sec%60);}
     private void draw(float w,float h,Kind k,DisplayState s){
         if(s.idle()||s.received==0||s.stale()){
-            String label=s.stale()?"Connection stale":s.title;
+            String label=s.friendlyStatus();
             float pad=10, size=Math.min(k==Kind.SQUARE?21:26,Math.max(12,h*.17f));
             TextPaint t=new TextPaint(Paint.ANTI_ALIAS_FLAG);t.setColor(secondary);t.setTextSize(size);
             t.setTypeface(Typeface.create("sans-serif",Typeface.NORMAL));
@@ -88,8 +88,8 @@ final class MusicFieldRenderer {
         float mx=full?pad:pad+a+gap,my=full?pad+a+gap:pad;
         float mw=Math.max(1,w-mx-pad),mh=Math.max(1,full?h-my-pad:available);
         art(pad,full?pad:(h-a)/2,full?w-2*pad:a,a,s);
-        String status=s.stale()?"Connection stale":s.artStatus.equals("encode_failed")?"Artwork unavailable":
-                s.artId.length()>0&&s.art==null?"Loading artwork":("Playing".equals(s.state)?"":s.state);
+        String status="Paused".equals(s.state)?"Paused":"Buffering".equals(s.state)?"Buffering":
+                "Stopped".equals(s.state)?"Stopped":"";
         // Preserve the study's hierarchy, but shrink type if an actual field is shorter than assumed.
         float base=full?36:half?28:compact?24:25;
         float factor=1;

@@ -19,7 +19,7 @@ import kotlin.Unit;
 public final class FieldProbeExtension extends KarooExtension {
     private static final String ID="karoo-display-probe",TAG="KarooFieldProbe";
     private final List<DataTypeImpl> types=Collections.singletonList(new Field());
-    public FieldProbeExtension(){super(ID,"0.17");}
+    public FieldProbeExtension(){super(ID,"0.18");}
     @Override public List<DataTypeImpl> getTypes(){return types;}
     private static final class Field extends DataTypeImpl {
         Field(){super(ID,"music");}

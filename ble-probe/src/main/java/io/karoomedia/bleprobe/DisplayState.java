@@ -37,6 +37,16 @@ final class DisplayState {
         return new DisplayState(title,artist,album,state,position,duration,speed,artId,artStatus,b,received);
     }
     boolean idle(){return received>0&&"No music playing".equals(state);}
+    String friendlyStatus(){
+        if(stale())return "Reconnecting to phone";
+        if(idle())return "No music playing";
+        if(received>0)return "Connected";
+        if(title.contains("Pair")||title.contains("pairing"))return "Pair phone in Karoo Music";
+        if(title.contains("Location")||title.contains("permission"))return "Check connection permissions";
+        if(title.startsWith("FAIL:"))return "Check Karoo Music settings";
+        if(title.contains("Connecting"))return "Connecting to phone";
+        return "Start Karoo Music on phone";
+    }
     boolean stale(){return !"preview".equals(artStatus)&&received>0&&SystemClock.elapsedRealtime()-received>ArtworkWire.STALE_MS;}
     boolean moving(){return "Playing".equals(state)&&!"preview".equals(artStatus)&&!stale()&&speed!=0&&position>=0;}
     long elapsed(){
