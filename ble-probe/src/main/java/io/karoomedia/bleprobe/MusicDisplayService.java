@@ -20,7 +20,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import org.json.JSONObject;
 
-/** User-started, read-only BLE session; independent of ride-page/activity lifetime. */
+/** Demand-started, read-only BLE session; retries use fresh authentication. */
 public final class MusicDisplayService extends Service {
     private static final String TAG="KarooMusicDisplay";
     static final String START="start", STOP="stop";
@@ -38,6 +38,8 @@ public final class MusicDisplayService extends Service {
     private boolean writeAck;
     private byte[] completedRecord;
     private String stage="";
+    private final RetryBackoff backoff=new RetryBackoff();
+    private final Runnable retryConnect=this::beginAttempt;
     private int chunk=20, snapshots, requestedBlock=-1;
     private String imageId="";
     private int imageBytes, previewBytes;
@@ -49,10 +51,13 @@ public final class MusicDisplayService extends Service {
     };
     private long imageStarted;
     private final Runnable refresh=()->send(new byte[]{ArtworkWire.REFRESH},-1);
-    private final Runnable timeout=()->finish("FAIL: "+stage+" timed out");
+    private final Runnable timeout=()->retry("FAIL: "+stage+" timed out");
     @Override public IBinder onBind(Intent i){return null;}
     @Override public int onStartCommand(Intent i,int flags,int startId){
-        if(i==null||STOP.equals(i.getAction())){finish("Stopped");return START_NOT_STICKY;}
+        if(i!=null&&STOP.equals(i.getAction())){
+            MusicDemand.disable(this);finish("Stopped");return START_NOT_STICKY;
+        }
+        if(i==null){finish("Stopped");return START_NOT_STICKY;}
         if(!START.equals(i.getAction())){if(!running)stopSelf();return START_NOT_STICKY;}
         if(running)return START_NOT_STICKY;
         running=true;
@@ -65,17 +70,26 @@ public final class MusicDisplayService extends Service {
             startForeground(21,new Notification.Builder(this,"music_display").setSmallIcon(android.R.drawable.ic_media_play)
                     .setContentTitle("Karoo music display").setContentText("Read-only phone connection").setContentIntent(open)
                     .setOngoing(true).addAction(new Notification.Action.Builder(null,"Stop",stop).build()).build());
-            if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED
-                    ||Settings.Secure.getInt(getContentResolver(),Settings.Secure.LOCATION_MODE,0)==0)
-                throw new IllegalStateException("Location permission/services required");
-            if(!PairingStore.exists(this)){finish("FAIL: no saved pairing; use Pair / forget");return START_NOT_STICKY;}
-            try{key=PairingStore.load(this);}
-            catch(Exception e){finish("FAIL: saved pairing could not be loaded ("+e.getClass().getSimpleName()+")");return START_NOT_STICKY;}
-            report("PASS: saved pairing credential loaded");
-            lease=new BluetoothLease(this,"music-display",this::report);
-            lease.acquire(this::beginScan,()->finish("Bluetooth resource failure"));
+            backoff.reset();
+            beginAttempt();
         }catch(Exception e){finish("FAIL: "+e.getClass().getSimpleName()+": "+e.getMessage());}
         return START_NOT_STICKY;
+    }
+    private void beginAttempt(){
+        if(!running)return;
+        if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED
+                ||Settings.Secure.getInt(getContentResolver(),Settings.Secure.LOCATION_MODE,0)==0){
+            finish("Location permission/services required");return;
+        }
+        if(!PairingStore.exists(this)){finish("No saved pairing; use Pair / forget");return;}
+        try{key=PairingStore.load(this);}
+        catch(Exception e){finish("FAIL: saved pairing could not be loaded ("+e.getClass().getSimpleName()+")");return;}
+        DisplayState.current=DisplayState.empty("Connecting to phone");
+        report("PASS: saved pairing credential loaded");
+        try{
+            lease=new BluetoothLease(this,"music-display",this::report);
+            lease.acquire(this::beginScan,()->retry("Bluetooth resource failure"));
+        }catch(RuntimeException e){retry("FAIL: Bluetooth lease "+e.getClass().getSimpleName());}
     }
     private void report(String s){message=s;Log.i(TAG,s);}
     private void arm(String s,long ms){stage=s;h.removeCallbacks(timeout);h.postDelayed(timeout,ms);}
@@ -83,7 +97,7 @@ public final class MusicDisplayService extends Service {
         try{
             BluetoothAdapter a=getSystemService(BluetoothManager.class).getAdapter();
             scanner=a.getBluetoothLeScanner();
-            if(scanner==null){finish("FAIL: scanner unavailable");return;}
+            if(scanner==null){retry("FAIL: scanner unavailable");return;}
             scan=new ScanCallback(){
                 @Override public void onScanResult(int type,ScanResult result){h.post(()->{
                     if(scan!=this||!running||!result.isConnectable()||result.getScanRecord()==null
@@ -91,13 +105,14 @@ public final class MusicDisplayService extends Service {
                             ||!result.getScanRecord().getServiceUuids().contains(new ParcelUuid(ProbeAuth.SERVICE)))return;
                     connect(result.getDevice());
                 });}
-                @Override public void onScanFailed(int code){h.post(()->{if(scan==this)finish("FAIL: scan status="+code);});}
+                @Override public void onScanFailed(int code){h.post(()->{if(scan==this)retry("FAIL: scan status="+code);});}
             };
-            scanner.startScan(Collections.emptyList(),new ScanSettings.Builder().setLegacy(true)
+            scanner.startScan(Collections.singletonList(new ScanFilter.Builder()
+                    .setServiceUuid(new ParcelUuid(ProbeAuth.SERVICE)).build()),new ScanSettings.Builder().setLegacy(true)
                     .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setReportDelay(0).build(),scan);
             report("Scanning for companion");
-            arm("scan",60000);
-        }catch(RuntimeException e){finish("FAIL: scan "+e.getClass().getSimpleName());}
+            arm("scan",20000);
+        }catch(RuntimeException e){retry("FAIL: scan "+e.getClass().getSimpleName());}
     }
     private boolean stopScan(){
         ScanCallback old=scan;BluetoothLeScanner s=scanner;scan=null;scanner=null;
@@ -105,26 +120,26 @@ public final class MusicDisplayService extends Service {
         return true;
     }
     private void connect(BluetoothDevice d){
-        if(!stopScan()){finish("FAIL: scan stop");return;}
+        if(!stopScan()){retry("FAIL: scan stop");return;}
         try{
             gatt=d.connectGatt(this,false,callback,BluetoothDevice.TRANSPORT_LE);
-            if(gatt==null){finish("FAIL: connectGatt null");return;}
+            if(gatt==null){retry("FAIL: connectGatt null");return;}
             arm("connect",30000);
-        }catch(RuntimeException e){finish("FAIL: connect "+e.getClass().getSimpleName());}
+        }catch(RuntimeException e){retry("FAIL: connect "+e.getClass().getSimpleName());}
     }
     private final BluetoothGattCallback callback=new BluetoothGattCallback(){
         @Override public void onConnectionStateChange(BluetoothGatt g,int status,int state){h.post(()->{
             if(g!=gatt)return;
-            if(status!=BluetoothGatt.GATT_SUCCESS||state==BluetoothProfile.STATE_DISCONNECTED){finish("FAIL: GATT disconnected status="+status);return;}
+            if(status!=BluetoothGatt.GATT_SUCCESS||state==BluetoothProfile.STATE_DISCONNECTED){retry("FAIL: GATT disconnected status="+status);return;}
             if(state==BluetoothProfile.STATE_CONNECTED&&"connect".equals(stage)){
                 report("PASS: GATT connected");
-                try{if(g.discoverServices())arm("discover",20000);else finish("FAIL: discovery rejected");}
-                catch(RuntimeException e){finish("FAIL: discovery "+e.getClass().getSimpleName());}
+                try{if(g.discoverServices())arm("discover",20000);else retry("FAIL: discovery rejected");}
+                catch(RuntimeException e){retry("FAIL: discovery "+e.getClass().getSimpleName());}
             }
         });}
         @Override public void onServicesDiscovered(BluetoothGatt g,int status){h.post(()->{
             if(g!=gatt||!"discover".equals(stage))return;
-            if(status!=BluetoothGatt.GATT_SUCCESS){finish("FAIL: discovery status="+status);return;}
+            if(status!=BluetoothGatt.GATT_SUCCESS){retry("FAIL: discovery status="+status);return;}
             BluetoothGattService s=g.getService(ProbeAuth.SERVICE);
             auth=s==null?null:s.getCharacteristic(ProbeAuth.AUTH);data=s==null?null:s.getCharacteristic(ArtworkWire.DATA);
             if(auth==null||data==null){finish("FAIL: companion V3 missing; install both new APKs");return;}
@@ -134,17 +149,17 @@ public final class MusicDisplayService extends Service {
             if(g!=gatt)return;
             if(!"mtu".equals(stage)){finish("FAIL: unexpected MTU change");return;}
             if(status==BluetoothGatt.GATT_SUCCESS)chunk=ArtworkWire.chunk(mtu);
-            else {finish("FAIL: MTU negotiation status="+status);return;}
+            else {retry("FAIL: MTU negotiation status="+status);return;}
             report("Negotiated ATT MTU="+mtu+" chunk="+chunk);
             try{
                 BluetoothGattDescriptor cccd=data.getDescriptor(ArtworkWire.CCCD);
                 if(cccd==null||!g.setCharacteristicNotification(data,true)
                         ||!cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
                         ||!g.writeDescriptor(cccd)){
-                    finish("FAIL: notification subscription rejected");return;
+                    retry("FAIL: notification subscription rejected");return;
                 }
                 arm("subscribe",15000);
-            }catch(RuntimeException e){finish("FAIL: subscribe "+e.getClass().getSimpleName());}
+            }catch(RuntimeException e){retry("FAIL: subscribe "+e.getClass().getSimpleName());}
         });}
         @Override public void onDescriptorWrite(BluetoothGatt g,BluetoothGattDescriptor descriptor,int status){
             h.post(()->{
@@ -152,7 +167,7 @@ public final class MusicDisplayService extends Service {
                 if(!"subscribe".equals(stage)||status!=BluetoothGatt.GATT_SUCCESS
                         ||!ArtworkWire.CCCD.equals(descriptor.getUuid())
                         ||!ArtworkWire.DATA.equals(descriptor.getCharacteristic().getUuid())){
-                    finish("FAIL: notification subscription status="+status);return;
+                    retry("FAIL: notification subscription status="+status);return;
                 }
                 report("PASS: notification subscription");
                 stage="ready";send(new byte[]{ArtworkWire.REFRESH},-1);
@@ -174,7 +189,7 @@ public final class MusicDisplayService extends Service {
             byte[] v=c.getValue();final byte[] value=v==null?new byte[0]:v.clone();
             h.post(()->{
                 if(g!=gatt)return;
-                if(status!=BluetoothGatt.GATT_SUCCESS){finish("FAIL: "+stage+" read status="+status);return;}
+                if(status!=BluetoothGatt.GATT_SUCCESS){retry("FAIL: "+stage+" read status="+status);return;}
                 try{
                     if(ProbeAuth.AUTH.equals(c.getUuid())){
                         if(value.length!=ProbeAuth.SIZE)throw new IllegalStateException("proof size");
@@ -189,7 +204,7 @@ public final class MusicDisplayService extends Service {
         }
         @Override public void onCharacteristicWrite(BluetoothGatt g,BluetoothGattCharacteristic c,int status){h.post(()->{
             if(g!=gatt)return;
-            if(status!=BluetoothGatt.GATT_SUCCESS){finish("FAIL: "+stage+" write status="+status);return;}
+            if(status!=BluetoothGatt.GATT_SUCCESS){retry("FAIL: "+stage+" write status="+status);return;}
             try{
                 if(ProbeAuth.AUTH.equals(c.getUuid())&&"Karoo nonce".equals(stage))read(auth,"phone proof");
                 else if(ProbeAuth.AUTH.equals(c.getUuid())&&"Karoo proof".equals(stage)){
@@ -197,7 +212,7 @@ public final class MusicDisplayService extends Service {
                     Arrays.fill(key,(byte)0);key=phoneNonce=karooNonce=null;
                     report("PASS: saved pairing verified; mutually authenticated encrypted session");
                     if(g.requestMtu(247))arm("mtu",15000);
-                    else finish("FAIL: MTU request rejected; no unverified fallback");
+                    else retry("FAIL: MTU request rejected; no unverified fallback");
                 }else if(ArtworkWire.DATA.equals(c.getUuid())&&"data response".equals(stage)){
                     if(writeAck)throw new IllegalStateException("duplicate write callback");
                     writeAck=true;
@@ -207,13 +222,13 @@ public final class MusicDisplayService extends Service {
         });}
     };
     private void read(BluetoothGattCharacteristic c,String s){
-        try{if(gatt.readCharacteristic(c))arm(s,15000);else finish("FAIL: "+s+" rejected");}
-        catch(RuntimeException e){finish("FAIL: "+s+" "+e.getClass().getSimpleName());}
+        try{if(gatt.readCharacteristic(c))arm(s,15000);else retry("FAIL: "+s+" rejected");}
+        catch(RuntimeException e){retry("FAIL: "+s+" "+e.getClass().getSimpleName());}
     }
     private void write(BluetoothGattCharacteristic c,byte[] value,String s){
         try{c.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-            if(c.setValue(value)&&gatt.writeCharacteristic(c))arm(s,15000);else finish("FAIL: "+s+" rejected");}
-        catch(RuntimeException e){finish("FAIL: "+s+" "+e.getClass().getSimpleName());}
+            if(c.setValue(value)&&gatt.writeCharacteristic(c))arm(s,15000);else retry("FAIL: "+s+" rejected");}
+        catch(RuntimeException e){retry("FAIL: "+s+" "+e.getClass().getSimpleName());}
     }
     private void send(byte[] request,int block){
         if(!running||!"ready".equals(stage)||channel==null)return;
@@ -256,6 +271,7 @@ public final class MusicDisplayService extends Service {
         }
         previewBytes=thumbBytes;previewId=thumbId;
         DisplayState.current=DisplayState.parse(j,decoded);
+        backoff.reset();
         if(++snapshots==1||snapshots%10==0)report("PASS: decrypted snapshots="+snapshots);
         if(image!=null){
             if(decoded==null&&previewBytes>0)send(new byte[]{ArtworkWire.PREVIEW},-2);
@@ -299,17 +315,32 @@ public final class MusicDisplayService extends Service {
         }
         h.post(refresh);
     }
-    private void release(){
+    private void releaseTransport(){
         h.removeCallbacksAndMessages(null);stopScan();
         BluetoothGatt old=gatt;gatt=null;
-        if(old!=null)try{old.close();}catch(RuntimeException e){Log.w(TAG,"GATT close failed");}
+        if(old!=null){
+            try{old.disconnect();}catch(RuntimeException e){Log.w(TAG,"GATT disconnect failed");}
+            try{old.close();}catch(RuntimeException e){Log.w(TAG,"GATT close failed");}
+        }
         if(channel!=null)channel.close();channel=null;
         if(key!=null)Arrays.fill(key,(byte)0);key=phoneNonce=karooNonce=null;
         auth=data=null;frame=null;completedRecord=null;writeAck=false;image=null;decoded=null;
-        imageId=previewId="";imageBytes=previewBytes=0;chunk=20;snapshots=0;stage="";covers.evictAll();
+        imageId=previewId="";imageBytes=previewBytes=0;chunk=20;snapshots=0;stage="";
         if(lease!=null){lease.release();lease=null;}
-        running=false;DisplayState.current=DisplayState.empty("Phone disconnected");
     }
-    private void finish(String s){release();report(s);stopForeground(true);stopSelf();}
+    private void retry(String reason){
+        if(!running||"backoff".equals(stage))return;
+        releaseTransport();
+        long delay=backoff.nextMillis();
+        stage="backoff";
+        DisplayState.current=DisplayState.empty("Phone unavailable");
+        report(reason+"; retry in "+(delay/1000)+" s");
+        h.postDelayed(retryConnect,delay);
+    }
+    private void release(){
+        running=false;releaseTransport();covers.evictAll();
+        DisplayState.current=DisplayState.empty("Phone disconnected");
+    }
+    private void finish(String s){release();report(s);DisplayState.current=DisplayState.empty(s);stopForeground(true);stopSelf();}
     @Override public void onDestroy(){if(running){release();report("Service destroyed; Bluetooth released");}stopForeground(true);super.onDestroy();}
 }

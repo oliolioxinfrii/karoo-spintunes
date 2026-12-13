@@ -79,7 +79,7 @@ public final class ProbeActivity extends Activity {
         layout.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
         lease = new BluetoothLease(this, "nus-probe", this::report);
-        report("Karoo BLE Probe v0.15; Android API " + Build.VERSION.SDK_INT);
+        report("Karoo BLE Probe v0.16; Android API " + Build.VERSION.SDK_INT);
         report("Choose a diagnostic. Bluetooth is requested automatically.");
     }
 

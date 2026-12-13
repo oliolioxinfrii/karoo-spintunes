@@ -19,7 +19,7 @@ import kotlin.Unit;
 public final class FieldProbeExtension extends KarooExtension {
     private static final String ID="karoo-display-probe",TAG="KarooFieldProbe";
     private final List<DataTypeImpl> types=Collections.singletonList(new Field());
-    public FieldProbeExtension(){super(ID,"0.15");}
+    public FieldProbeExtension(){super(ID,"0.16");}
     @Override public List<DataTypeImpl> getTypes(){return types;}
     private static final class Field extends DataTypeImpl {
         Field(){super(ID,"music");}
@@ -31,6 +31,8 @@ public final class FieldProbeExtension extends KarooExtension {
             MusicFieldRenderer.Kind kind=MusicFieldRenderer.kind(cols,rows);
             Handler h=new Handler(Looper.getMainLooper());AtomicBoolean cancelled=new AtomicBoolean();
             DisplayState sample=DisplayState.preview();
+            // Only live views contribute demand, not profile-editor previews.
+            MusicDemand.ViewHandle demand=config.getPreview()?null:new MusicDemand.ViewHandle(context);
             Runnable draw=new Runnable(){
                 DisplayState last;boolean lastDark,lastStale;
                 @Override public void run(){
@@ -44,14 +46,14 @@ public final class FieldProbeExtension extends KarooExtension {
                             emitter.updateView(view);last=state;lastDark=dark;lastStale=stale;
                         }
                         if(!cancelled.get())h.postDelayed(this,1100);
-                    }catch(RuntimeException e){Log.e(TAG,"Field rendering failed",e);}
+                    }catch(RuntimeException e){Log.e(TAG,"Field rendering failed",e);if(demand!=null)demand.close();}
                 }
             };
-            emitter.setCancellable(()->{cancelled.set(true);h.removeCallbacks(draw);Log.i(TAG,"Field stopped");return Unit.INSTANCE;});
+            emitter.setCancellable(()->{cancelled.set(true);h.removeCallbacks(draw);if(demand!=null)demand.close();Log.i(TAG,"Field stopped");return Unit.INSTANCE;});
             h.post(()->{
                 if(cancelled.get())return;
-                try{emitter.onNext(new UpdateGraphicConfig(false,null));emitter.onNext(new ShowCustomStreamState("",null));draw.run();}
-                catch(RuntimeException e){Log.e(TAG,"Field initialization failed",e);}
+                try{emitter.onNext(new UpdateGraphicConfig(false,null));emitter.onNext(new ShowCustomStreamState("",null));if(demand!=null)demand.open();draw.run();}
+                catch(RuntimeException e){Log.e(TAG,"Field initialization failed",e);if(demand!=null)demand.close();}
             });
         }
     }

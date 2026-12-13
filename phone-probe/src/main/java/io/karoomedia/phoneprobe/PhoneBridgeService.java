@@ -15,6 +15,8 @@ import android.bluetooth.BluetoothGattCharacteristic;
 import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothStatusCodes;
 import android.os.Build;
+import android.os.SystemClock;
+import io.karoomedia.protocol.RetryBackoff;
 import android.bluetooth.BluetoothGattServer;
 import android.bluetooth.BluetoothGattServerCallback;
 import android.bluetooth.BluetoothGattService;
@@ -69,7 +71,10 @@ public final class PhoneBridgeService extends Service {
     private int frameOffset;
     private BluetoothGattCharacteristic stream;
     private boolean subscribed, notificationInFlight;
-    private final Runnable notifyTimeout = () -> finishTest("FAIL: notification callback timed out");
+    private final Runnable notifyTimeout = () -> recover("FAIL: notification callback timed out");
+    private final RetryBackoff backoff = new RetryBackoff();
+    private final Runnable restartTransport = this::startTest;
+    private long lastPeerRequest;
     private byte[] key, phoneNonce, karooNonce;
     private BluetoothDevice peer;
     private int phase, generation;
@@ -78,18 +83,23 @@ public final class PhoneBridgeService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || STOP.equals(intent.getAction())) {
-            finishTest("Stopped");
+        if (intent != null && STOP.equals(intent.getAction())) {
+            PhoneAvailability.setEnabled(this,false);
+            finishTest("Stopped; automatic availability disabled");
             return START_NOT_STICKY;
         }
-        if (!START.equals(intent.getAction())) {
+        if (intent != null && !START.equals(intent.getAction())) {
             if (!running) stopSelf();
             return START_NOT_STICKY;
         }
-        if (running) return START_NOT_STICKY;
+        if (running) return music ? START_STICKY : START_NOT_STICKY;
+        music = intent == null || intent.getBooleanExtra(MUSIC, false);
+        if (music && !PhoneAvailability.enabled(this)) {
+            stopSelf();return START_NOT_STICKY;
+        }
         lines.clear();
         running = true;
-        music = intent.getBooleanExtra(MUSIC, false);
+        backoff.reset();
         snapshots = 0;
         try {
             NotificationManager manager = getSystemService(NotificationManager.class);
@@ -104,7 +114,7 @@ public final class PhoneBridgeService extends Service {
             Notification notification = new Notification.Builder(this, CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_media_play)
                     .setContentTitle(music ? "Karoo music display" : "Karoo authentication test")
-                    .setContentText("Bluetooth connection service running")
+                    .setContentText(music ? "Available for your Karoo; Stop disables automatic availability" : "Bluetooth diagnostic running")
                     .setContentIntent(open)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
@@ -113,13 +123,12 @@ public final class PhoneBridgeService extends Service {
                     .build();
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
             report("PASS: connectedDevice foreground service started");
-            artwork = new ArtworkProbe();
-            if (music) report("Read-only music display V3; notification streaming enabled");
+            if (music) report("Read-only music display V3; automatic availability enabled");
             startTest();
         } catch (RuntimeException e) {
             finishTest("FAIL: foreground service start: " + e.getClass().getSimpleName());
         }
-        return START_NOT_STICKY;
+        return running && music ? START_STICKY : START_NOT_STICKY;
     }
 
     private void report(String message) {
@@ -135,13 +144,16 @@ public final class PhoneBridgeService extends Service {
                 BluetoothManager manager = getSystemService(BluetoothManager.class);
                 BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
                 if (adapter == null || !adapter.isEnabled()) {
-                    finishTest("FAIL: Bluetooth disabled during service");
+                    recover("Bluetooth disabled; waiting for adapter");
                     return;
                 }
                 if (music && !getSystemService(NotificationManager.class)
                         .isNotificationListenerAccessGranted(MediaAccess.component(PhoneBridgeService.this))) {
                     finishTest("FAIL: media access revoked");
                     return;
+                }
+                if(music && peer!=null && SystemClock.elapsedRealtime()-lastPeerRequest > 45000){
+                    recover("Peer idle timeout; reopening companion server");return;
                 }
                 handler.postDelayed(this, 10000);
             } catch (RuntimeException e) {
@@ -151,6 +163,8 @@ public final class PhoneBridgeService extends Service {
     };
 
     private void startTest() {
+        if(!running)return;
+        if(music && !PhoneAvailability.enabled(this)){finishTest("Automatic availability disabled");return;}
         for (String permission : PERMISSIONS) {
             if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
                 finishTest("FAIL: Nearby devices permission missing");
@@ -163,15 +177,16 @@ public final class PhoneBridgeService extends Service {
             return;
         }
         int attempt = ++generation;
+        artwork = new ArtworkProbe();
         try {
             BluetoothManager manager = getSystemService(BluetoothManager.class);
             BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
             if (adapter == null || !adapter.isEnabled()) {
-                finishTest("FAIL: Bluetooth unavailable or off");
+                recover("Bluetooth unavailable or off");
                 return;
             }
             advertiser = adapter.getBluetoothLeAdvertiser();
-            if (advertiser == null) { finishTest("FAIL: advertiser unavailable"); return; }
+            if (advertiser == null) { recover("FAIL: advertiser unavailable"); return; }
             if (music) {
                 if (!PairingStore.exists(this)) { finishTest("FAIL: no saved pairing; use Pair / forget"); return; }
                 try { key = PairingStore.load(this); }
@@ -189,7 +204,7 @@ public final class PhoneBridgeService extends Service {
                 report("PASS: ADB-provisioned key loaded");
             }
             server = manager.openGattServer(this, callbacks(attempt));
-            if (server == null) { finishTest("FAIL: openGattServer returned null"); return; }
+            if (server == null) { recover("FAIL: openGattServer returned null"); return; }
             BluetoothGattService service = new BluetoothGattService(ProbeAuth.SERVICE,
                     BluetoothGattService.SERVICE_TYPE_PRIMARY);
             service.addCharacteristic(new BluetoothGattCharacteristic(ProbeAuth.AUTH,
@@ -203,15 +218,15 @@ public final class PhoneBridgeService extends Service {
                         BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE));
                 service.addCharacteristic(stream);
             }
-            if (!server.addService(service)) { finishTest("FAIL: addService rejected"); return; }
+            if (!server.addService(service)) { recover("FAIL: addService rejected"); return; }
             handler.postDelayed(() -> {
-                if (attempt == generation && !advertising) finishTest("FAIL: advertising setup timed out");
+                if (attempt == generation && !advertising) recover("FAIL: advertising setup timed out");
             }, 15000);
             if (!music) handler.postDelayed(() -> {
                 if (attempt == generation) finishTest("Five-minute authentication test window complete");
             }, 300000);
             handler.postDelayed(health, 10000);
-        } catch (RuntimeException e) { finishTest("FAIL: start: " + e); }
+        } catch (RuntimeException e) { recover("FAIL: start: " + e.getClass().getSimpleName()); }
     }
 
     private void advertise(int attempt) {
@@ -225,7 +240,7 @@ public final class PhoneBridgeService extends Service {
             }
             @Override public void onStartFailure(int error) {
                 handler.post(() -> {
-                    if (attempt == generation) finishTest("FAIL: advertising status=" + error);
+                    if (attempt == generation) recover("FAIL: advertising status=" + error);
                 });
             }
         };
@@ -235,7 +250,7 @@ public final class PhoneBridgeService extends Service {
                             .setConnectable(true).build(),
                     new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(ProbeAuth.SERVICE)).build(),
                     advertisement);
-        } catch (RuntimeException e) { finishTest("FAIL: advertising: " + e); }
+        } catch (RuntimeException e) { recover("FAIL: advertising: " + e.getClass().getSimpleName()); }
     }
 
     private BluetoothGattServerCallback callbacks(int attempt) {
@@ -246,7 +261,7 @@ public final class PhoneBridgeService extends Service {
                     if (status == BluetoothGatt.GATT_SUCCESS && ProbeAuth.SERVICE.equals(service.getUuid())) {
                         report("PASS: companion service registered");
                         advertise(attempt);
-                    } else finishTest("FAIL: service registration status=" + status);
+                    } else recover("FAIL: service registration status=" + status);
                 });
             }
 
@@ -256,8 +271,13 @@ public final class PhoneBridgeService extends Service {
                     // Android can deliver connection events from other GATT clients.
                     // Claim a peer only when it reads this diagnostic characteristic.
                     if (state == BluetoothProfile.STATE_DISCONNECTED && device.equals(peer)) {
-                        clearPeer();
-                        report("Peer disconnected; status=" + status);
+                        if(music){
+                            // Reopen server/advertising, invalidating all callbacks from the old session.
+                            recover("Peer disconnected; status="+status);
+                        }else{
+                            clearPeer();
+                            report("Peer disconnected; status=" + status);
+                        }
                     }
                 });
             }
@@ -280,6 +300,7 @@ public final class PhoneBridgeService extends Service {
                             peer = device;
                             phoneNonce = ProbeAuth.random();
                             phase = 0;
+                            lastPeerRequest=SystemClock.elapsedRealtime();
                             report("Authentication characteristic requested; bond state=" + device.getBondState());
                         }
                         if (device.equals(peer) && phase == 0) { value = phoneNonce; phase = 1; }
@@ -329,7 +350,7 @@ public final class PhoneBridgeService extends Service {
                     handler.removeCallbacks(notifyTimeout);
                     notificationInFlight = false;
                     if (status != BluetoothGatt.GATT_SUCCESS) {
-                        finishTest("FAIL: notification status=" + status); return;
+                        recover("FAIL: notification status=" + status); return;
                     }
                     pumpNotification();
                 });
@@ -349,6 +370,8 @@ public final class PhoneBridgeService extends Service {
                                 if (copy.length != 17 && copy.length != 18)
                                     throw new GeneralSecurityException("request size");
                                 byte[] command = channel.open(copy);
+                                lastPeerRequest=SystemClock.elapsedRealtime();
+                                backoff.reset();
                                 byte[] response;
                                 if (command.length == 1 && command[0] == ArtworkWire.REFRESH) {
                                     response = MediaAccess.execute(PhoneBridgeService.this, artwork, artCache);
@@ -369,14 +392,17 @@ public final class PhoneBridgeService extends Service {
                                 pendingFrame = null;
                             }
                         }
-                        if (respond(device, id, status, null) && status == BluetoothGatt.GATT_SUCCESS)
-                            pumpNotification();
+                        if (respond(device, id, status, null)) {
+                            if(status == BluetoothGatt.GATT_SUCCESS)pumpNotification();
+                            else if(music && device.equals(peer))recover("FAIL: peer request rejected");
+                        }
                         return;
                     }
                     boolean valid = device.equals(peer) && !prepared && responseNeeded && offset == 0
                             && ProbeAuth.AUTH.equals(characteristic.getUuid()) && copy.length == ProbeAuth.SIZE;
                     int status = BluetoothGatt.GATT_FAILURE;
                     boolean authenticated = false;
+                    if(valid)lastPeerRequest=SystemClock.elapsedRealtime();
                     if (valid && phase == 1) {
                         karooNonce = copy;
                         phase = 2;
@@ -395,8 +421,10 @@ public final class PhoneBridgeService extends Service {
                             }
                         } else report("FAIL: Karoo proof mismatch");
                     }
-                    if (responseNeeded && respond(device, id, status, null) && authenticated)
-                        report(music ? "PASS: saved pairing verified; Karoo authenticated" : "PASS: Karoo proved possession of test key");
+                    if (responseNeeded && respond(device, id, status, null)) {
+                        if(authenticated)report(music ? "PASS: saved pairing verified; Karoo authenticated" : "PASS: Karoo proved possession of test key");
+                        else if(music && device.equals(peer) && phase==4)recover("FAIL: peer authentication rejected");
+                    }
                 });
             }
         };
@@ -417,12 +445,12 @@ public final class PhoneBridgeService extends Service {
             } else {
                 accepted = stream.setValue(part) && server.notifyCharacteristicChanged(peer,stream,false);
             }
-            if (!accepted) { finishTest("FAIL: notification rejected"); return; }
+            if (!accepted) { recover("FAIL: notification rejected"); return; }
             frameOffset = end;
             if (end == pendingFrame.length) { pendingFrame = null; frameOffset = 0; }
             handler.postDelayed(notifyTimeout,10000);
         } catch (RuntimeException e) {
-            finishTest("FAIL: notification " + e.getClass().getSimpleName());
+            recover("FAIL: notification " + e.getClass().getSimpleName());
         }
     }
 
@@ -431,7 +459,7 @@ public final class PhoneBridgeService extends Service {
             if (server.sendResponse(device, id, status, 0, value)) return true;
             report("FAIL: sendResponse rejected");
         } catch (RuntimeException e) { report("FAIL: sendResponse: " + e); }
-        finishTest("GATT response failed");
+        recover("GATT response failed");
         return false;
     }
 
@@ -447,9 +475,10 @@ public final class PhoneBridgeService extends Service {
         frameOffset = 0;
         phoneNonce = karooNonce = null;
         phase = 0;
+        lastPeerRequest=0;
     }
 
-    private void releaseResources() {
+    private void releaseTransport() {
         ++generation;
         handler.removeCallbacksAndMessages(null);
         if (advertiser != null && advertisement != null) {
@@ -460,6 +489,7 @@ public final class PhoneBridgeService extends Service {
         advertiser = null;
         advertising = false;
         if (server != null) {
+            if(peer!=null)try{server.cancelConnection(peer);}catch(RuntimeException e){report("FAIL: cancel peer connection");}
             try { server.close(); }
             catch (RuntimeException e) { report("FAIL: close server: " + e); }
             server = null;
@@ -469,7 +499,19 @@ public final class PhoneBridgeService extends Service {
         if (key != null) Arrays.fill(key, (byte) 0);
         key = null;
         artwork = null;
-        running = false;
+    }
+
+    private void recover(String reason){
+        if(!running)return;
+        if(!music||!PhoneAvailability.enabled(this)){finishTest(reason);return;}
+        releaseTransport();
+        long delay=backoff.nextMillis();
+        report(reason+"; restarting transport in "+delay/1000+" s");
+        handler.postDelayed(restartTransport,delay);
+    }
+    private void releaseResources(){
+        running=false;
+        releaseTransport();
     }
 
     private void finishTest(String reason) {

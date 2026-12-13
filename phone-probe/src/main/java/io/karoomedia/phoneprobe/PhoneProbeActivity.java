@@ -69,7 +69,7 @@ public final class PhoneProbeActivity extends Activity {
         pair.setOnClickListener(v -> pairing.open(false));
         layout.addView(pair);
         music = new Button(this);
-        music.setText("Start music display");
+        music.setText("Enable automatic music display");
         music.setOnClickListener(v -> start(true));
         layout.addView(music);
         diagnostic = new Button(this);
@@ -77,8 +77,9 @@ public final class PhoneProbeActivity extends Activity {
         diagnostic.setOnClickListener(v -> start(false));
         layout.addView(diagnostic);
         stop = new Button(this);
-        stop.setText("Stop");
+        stop.setText("Stop / disable automatic availability");
         stop.setOnClickListener(v -> {
+            PhoneAvailability.setEnabled(this,false);
             stopService(new Intent(this, PhoneBridgeService.class));
         });
         layout.addView(stop);
@@ -103,11 +104,12 @@ public final class PhoneProbeActivity extends Activity {
         music.setEnabled(!running && saved);
         pair.setEnabled(!running);
         diagnostic.setEnabled(!running);
-        stop.setEnabled(running);
-        status.setText("Karoo Phone Probe v0.11 — " + (running ? "Service running" : "Service stopped")
+        stop.setEnabled(running || PhoneAvailability.enabled(this));
+        status.setText("Karoo Phone Probe v0.12 — " + (running ? "Service running" : "Service stopped")
+                + "\n" + (PhoneAvailability.enabled(this) ? "Automatic availability enabled" : "Automatic availability disabled")
                 + "\n" + (saved ? "Pairing credential saved" : "No saved pairing — select Pair / forget"));
         String messages = PhoneBridgeService.messages();
-        if (messages.isEmpty()) messages = "Music display uses saved pairing. ADB provisioning is only for the separate diagnostic.";
+        if (messages.isEmpty()) messages = "Enable automatic music display once. It stays available in the background and starts after reboot/unlock. Stop disables automatic availability.";
         if (!messages.contentEquals(output.getText())) output.setText(messages);
     }
 
@@ -126,6 +128,8 @@ public final class PhoneProbeActivity extends Activity {
             return;
         }
         try {
+            if(musicMode)PhoneAvailability.setEnabled(this,true);
+            else PhoneAvailability.setEnabled(this,false);
             startForegroundService(new Intent(this, PhoneBridgeService.class)
                     .setAction(PhoneBridgeService.START).putExtra(PhoneBridgeService.MUSIC, musicMode));
         } catch (RuntimeException e) {
@@ -138,6 +142,7 @@ public final class PhoneProbeActivity extends Activity {
         super.onResume();
         handler.removeCallbacks(update);
         handler.post(update);
+        PhoneAvailability.startIfEnabled(this);
     }
 
     @Override protected void onPause() {

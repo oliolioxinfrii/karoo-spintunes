@@ -16,7 +16,8 @@ public final class MusicDisplayActivity extends Activity {
     private Button start,stop,pair;
     private PairingUi pairing;
     private Spinner size;
-    private Switch theme;
+    private Switch theme,automatic;
+    private boolean updatingSwitch;
     private final int[][] dimensions={{240,240},{480,120},{480,240},{480,360},{480,720}};
     private final Runnable update=new Runnable(){
         @Override public void run(){
@@ -34,9 +35,19 @@ public final class MusicDisplayActivity extends Activity {
             if(!PairingStore.exists(this)){pairing.open(true);return;}
             if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
                 requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;}
-            startForegroundService(new Intent(this,MusicDisplayService.class).setAction(MusicDisplayService.START));
+            MusicDemand.manualStart(this);
         });layout.addView(start);
-        stop=new Button(this);stop.setText("Stop connection");stop.setOnClickListener(v->stopService(new Intent(this,MusicDisplayService.class)));layout.addView(stop);
+        stop=new Button(this);stop.setText("Stop / disable automatic connection");stop.setOnClickListener(v->MusicDemand.disable(this));layout.addView(stop);
+        automatic=new Switch(this);automatic.setText("Automatic ride-field connection");
+        automatic.setChecked(MusicDemand.enabled(this));
+        automatic.setOnCheckedChangeListener((v,on)->{
+            if(updatingSwitch)return;
+            if(on&&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+                updatingSwitch=true;automatic.setChecked(false);updatingSwitch=false;
+                requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;
+            }
+            if(on)MusicDemand.enable(this);else MusicDemand.disable(this);
+        });layout.addView(automatic);
         status=new TextView(this);layout.addView(status);
         theme=new Switch(this);theme.setText("Dark ride theme");theme.setChecked(getSharedPreferences("music_display",MODE_PRIVATE).getBoolean("dark",false));
         theme.setOnCheckedChangeListener((v,on)->{getSharedPreferences("music_display",MODE_PRIVATE).edit().putBoolean("dark",on).apply();render();});
@@ -44,7 +55,7 @@ public final class MusicDisplayActivity extends Activity {
         size=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
                 new String[]{"Small square","Compact wide","Medium wide","Half page","Full page"});
         a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);size.setAdapter(a);size.setSelection(4);layout.addView(size);
-        TextView hint=new TextView(this);hint.setText("Live native preview. For ride use, add Music display in the profile editor; the connection stays active.");layout.addView(hint);
+        TextView hint=new TextView(this);hint.setText("Live native preview. Add Music display to a ride profile. With automatic connection enabled, live fields connect on demand; editor previews do not connect.");layout.addView(hint);
         preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setAdjustViewBounds(true);
         layout.addView(preview,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
         size.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
@@ -55,7 +66,8 @@ public final class MusicDisplayActivity extends Activity {
     private void render(){
         if(preview==null)return;int n=Math.max(0,size.getSelectedItemPosition());
         boolean running=MusicDisplayService.running,saved=PairingStore.exists(this);
-        start.setEnabled(!running&&saved);stop.setEnabled(running);pair.setEnabled(!running);
+        start.setEnabled(!running&&saved);stop.setEnabled(running||MusicDemand.enabled(this));pair.setEnabled(!running);
+        updatingSwitch=true;automatic.setChecked(MusicDemand.enabled(this));updatingSwitch=false;
         status.setText((saved?"Pairing credential saved":"No saved pairing — select Pair / forget")+"\n"+MusicDisplayService.message);
         preview.setImageBitmap(MusicFieldRenderer.render(dimensions[n][0],dimensions[n][1],
                 MusicFieldRenderer.Kind.values()[n],DisplayState.current,theme.isChecked()));
