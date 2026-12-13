@@ -23,10 +23,11 @@ final class MediaWatch {
     private final Map<MediaSession.Token,Watch> controllers=new HashMap<>();
     private boolean running, scheduled;
     private long lastSignal;
-    private final Runnable emit=()->{
+    private final Runnable emit=this::emitChange;
+    private void emitChange(){
         scheduled=false;
         if(running){lastSignal=SystemClock.elapsedRealtime();notify.run();}
-    };
+    }
     private final MediaSessionManager.OnActiveSessionsChangedListener sessions=list->{
         if(!running)return;
         reconcile(list);dirty();
