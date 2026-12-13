@@ -68,9 +68,9 @@ public final class MusicDisplayService extends Service {
             if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED
                     ||Settings.Secure.getInt(getContentResolver(),Settings.Secure.LOCATION_MODE,0)==0)
                 throw new IllegalStateException("Location permission/services required");
-            if(!PairingStore.exists(this)){finish("FAIL: no saved pairing; use Pair / forget");return;}
+            if(!PairingStore.exists(this)){finish("FAIL: no saved pairing; use Pair / forget");return START_NOT_STICKY;}
             try{key=PairingStore.load(this);}
-            catch(Exception e){finish("FAIL: saved pairing could not be loaded ("+e.getClass().getSimpleName()+")");return;}
+            catch(Exception e){finish("FAIL: saved pairing could not be loaded ("+e.getClass().getSimpleName()+")");return START_NOT_STICKY;}
             report("PASS: saved pairing credential loaded");
             lease=new BluetoothLease(this,"music-display",this::report);
             lease.acquire(this::beginScan,()->finish("Bluetooth resource failure"));
