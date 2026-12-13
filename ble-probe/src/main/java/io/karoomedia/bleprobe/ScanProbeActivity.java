@@ -57,8 +57,7 @@ public final class ScanProbeActivity extends Activity {
     private BluetoothGattCharacteristic mediaData;
     private MediaChannel.FrameReader frame;
     private TextView nowPlaying;
-    private Button play, pause, previous, next, refresh;
-    private int lastActions;
+    private Button refresh;
     private final Runnable poll = () -> sendMedia(MediaChannel.REFRESH);
     private ParcelUuid scanTarget;
     private byte[] key, phoneNonce, karooNonce;
@@ -81,7 +80,7 @@ public final class ScanProbeActivity extends Activity {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         start = new Button(this);
-        start.setText(music ? "Connect music remote" : companion ? "Start ADB-provisioned test" : "Start 60-second scan");
+        start.setText(music ? "Connect music display" : companion ? "Start ADB-provisioned test" : "Start 60-second scan");
         start.setOnClickListener(v -> requestScan());
         layout.addView(start);
         connect = new Button(this);
@@ -98,12 +97,6 @@ public final class ScanProbeActivity extends Activity {
             nowPlaying.setTextSize(18);
             nowPlaying.setText("Not connected");
             layout.addView(nowPlaying);
-            LinearLayout controls = new LinearLayout(this);
-            previous = mediaButton(controls, "Prev", MediaChannel.PREVIOUS);
-            play = mediaButton(controls, "Play", MediaChannel.PLAY);
-            pause = mediaButton(controls, "Pause", MediaChannel.PAUSE);
-            next = mediaButton(controls, "Next", MediaChannel.NEXT);
-            layout.addView(controls);
             refresh = new Button(this);
             refresh.setText("Refresh");
             refresh.setEnabled(false);
@@ -121,25 +114,9 @@ public final class ScanProbeActivity extends Activity {
         if (companion) report("Provision a fresh key on both devices via WSL before starting.");
     }
 
-    private Button mediaButton(LinearLayout row, String label, int command) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
-        button.setPadding(0, 0, 0, 0);
-        button.setEnabled(false);
-        button.setOnClickListener(v -> sendMedia(command));
-        row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
-        return button;
-    }
-
     private void setMediaButtons(boolean enabled) {
         if (!music) return;
         refresh.setEnabled(enabled);
-        play.setEnabled(enabled && (lastActions & 1) != 0);
-        pause.setEnabled(enabled && (lastActions & 2) != 0);
-        previous.setEnabled(enabled && (lastActions & 4) != 0);
-        next.setEnabled(enabled && (lastActions & 8) != 0);
     }
 
     private void report(String text) {
@@ -478,6 +455,7 @@ public final class ScanProbeActivity extends Activity {
     }
 
     private void sendMedia(int command) {
+        if (command != MediaChannel.REFRESH) throw new IllegalArgumentException("Read-only display");
         if (!"media ready".equals(stage) || channel == null || gatt == null) return;
         handler.removeCallbacks(poll);
         setMediaButtons(false);
@@ -517,7 +495,6 @@ public final class ScanProbeActivity extends Activity {
             String result = snapshot.getString("result");
             long position = snapshot.getLong("position");
             long duration = snapshot.getLong("duration");
-            lastActions = snapshot.getInt("actions");
             nowPlaying.setText((title.isEmpty() ? "No track title" : title) + "\n"
                     + artist + "\n" + album + "\n" + state + "  "
                     + formatTime(position) + " / " + formatTime(duration) + "\n" + result);
@@ -525,9 +502,8 @@ public final class ScanProbeActivity extends Activity {
             handler.removeCallbacksAndMessages(null);
             stage = "media ready";
             setMediaButtons(true);
-            // Do not log private metadata. Commands are asynchronous; the next
-            // snapshot, not the ATT acknowledgement, shows the playback state.
-            if (!"snapshot".equals(result)) report("Encrypted command response: " + result);
+            // Do not log private metadata.
+            if (!"snapshot".equals(result)) report("Encrypted snapshot response: " + result);
             else if (!firstSnapshot) {
                 firstSnapshot = true;
                 report("PASS: decrypted media snapshot");
@@ -559,7 +535,6 @@ public final class ScanProbeActivity extends Activity {
         channel = null;
         firstSnapshot = false;
         snapshots = 0;
-        lastActions = 0;
         setMediaButtons(false);
         if (nowPlaying != null) nowPlaying.setText("Disconnected");
         if (key != null) java.util.Arrays.fill(key, (byte) 0);

@@ -6,6 +6,13 @@
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <application android:label="Karoo BLE Probe" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <service android:name=".FieldProbeExtension" android:exported="true">
+            <intent-filter>
+                <action android:name="io.hammerhead.karooext.KAROO_EXTENSION" />
+            </intent-filter>
+            <meta-data android:name="io.hammerhead.karooext.EXTENSION_INFO"
+                android:resource="@xml/field_probe_extension" />
+        </service>
         <activity android:name=".ScanProbeActivity" android:exported="false" />
         <activity android:name=".MediaProbeActivity" android:exported="false" />
         <activity android:name=".ProbeActivity" android:exported="true">

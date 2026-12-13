@@ -48,8 +48,7 @@ public final class PhoneBridgeService extends Service {
     static final String START = "io.karoomedia.phoneprobe.START";
     static final String STOP = "io.karoomedia.phoneprobe.STOP";
     static final String MUSIC = "music";
-    static final String DISPATCH = "dispatch";
-    private MediaAccess.Dispatch method;
+    private ArtworkProbe artwork;
     private static final String CHANNEL_ID = "karoo_connection";
     private static final int NOTIFICATION_ID = 11;
     private static final ArrayDeque<String> lines = new ArrayDeque<>();
@@ -94,7 +93,7 @@ public final class PhoneBridgeService extends Service {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification notification = new Notification.Builder(this, CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_media_play)
-                    .setContentTitle(music ? "Karoo music remote" : "Karoo authentication test")
+                    .setContentTitle(music ? "Karoo music display" : "Karoo authentication test")
                     .setContentText("Bluetooth connection service running")
                     .setContentIntent(open)
                     .setOngoing(true)
@@ -104,9 +103,8 @@ public final class PhoneBridgeService extends Service {
                     .build();
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
             report("PASS: connectedDevice foreground service started");
-            method = MediaAccess.Dispatch.valueOf(intent.getStringExtra(DISPATCH) == null
-                    ? MediaAccess.Dispatch.TRANSPORT.name() : intent.getStringExtra(DISPATCH));
-            if (music) report("Playback command method: " + method.name());
+            artwork = new ArtworkProbe();
+            if (music) report("Read-only music display; artwork inventory enabled");
             startTest();
         } catch (RuntimeException e) {
             finishTest("FAIL: foreground service start: " + e.getClass().getSimpleName());
@@ -287,11 +285,11 @@ public final class PhoneBridgeService extends Service {
                                 byte[] command = channel.open(copy);
                                 if (command.length != 1 || !MediaChannel.validCommand(command[0]))
                                     throw new GeneralSecurityException("command type");
-                                byte[] snapshot = MediaAccess.execute(PhoneBridgeService.this, command[0], method);
+                                byte[] snapshot = MediaAccess.execute(PhoneBridgeService.this, command[0], artwork);
                                 pendingFrame = MediaChannel.frame(channel.seal(snapshot));
                                 frameOffset = 0;
                                 status = BluetoothGatt.GATT_SUCCESS;
-                                if (command[0] != MediaChannel.REFRESH) report("Authenticated playback request: " + command[0] + " method=" + method.name());
+                                if (command[0] != MediaChannel.REFRESH) report("Ignored playback request in read-only mode: " + command[0]);
                                 if (++snapshots == 1 || snapshots % 10 == 0)
                                     report("Encrypted media snapshots prepared: " + snapshots);
                             } catch (Exception e) {
@@ -370,6 +368,7 @@ public final class PhoneBridgeService extends Service {
         clearPeer();
         if (key != null) Arrays.fill(key, (byte) 0);
         key = null;
+        artwork = null;
         running = false;
     }
 
