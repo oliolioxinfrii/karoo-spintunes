@@ -44,7 +44,7 @@ This is a development diagnostic, not a production security protocol. The ADB pr
 
 ## Live read-only music display prototype
 
-Install Karoo Music 0.19 and phone 0.15. Build both locally, install over the existing APKs, and stop old sessions. ADB key provisioning is no longer used by music mode. The separate diagnostic still uses the debug-only provisioning script.
+Install Karoo Music 0.19 and phone 0.16. Build both locally, install over the existing APKs, and stop old sessions. ADB key provisioning is no longer used by music mode. The separate diagnostic still uses the debug-only provisioning script.
 
 ### One-time local pairing
 

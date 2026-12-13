@@ -49,10 +49,6 @@ public final class PhoneProbeActivity extends Activity {
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
         getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
-        WindowInsetsController bars=getWindow().getInsetsController();
-        if(bars!=null)bars.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(MusicUi.BG);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         root.setOnApplyWindowInsetsListener((view,insets)->{
@@ -101,14 +97,27 @@ public final class PhoneProbeActivity extends Activity {
         });
         output=label(advanced,"",12);
         root.requestApplyInsets();
-        // Reassert after attaching the decor; the light background extends under both bars.
-        root.post(()->{
-            WindowInsetsController controller=getWindow().getInsetsController();
-            if(controller!=null)controller.setSystemBarsAppearance(
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        // Android 14 can throw if Window.getInsetsController() is called before
+        // its decor exists. The theme supplies the initial bar appearance; use
+        // the attached content view to reassert it once the window is ready.
+        root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            @Override public void onViewAttachedToWindow(View v){applyBarAppearance(v);}
+            @Override public void onViewDetachedFromWindow(View v){}
         });
+        if(root.isAttachedToWindow())applyBarAppearance(root);
         refresh();
+    }
+    private void applyBarAppearance(View view){
+        if(!view.isAttachedToWindow())return;
+        WindowInsetsController controller=view.getWindowInsetsController();
+        if(controller==null)return;
+        int flags=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                |WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        controller.setSystemBarsAppearance(flags,flags);
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus){
+        super.onWindowFocusChanged(hasFocus);
+        if(hasFocus)applyBarAppearance(getWindow().getDecorView());
     }
     private Spinner spinner(LinearLayout parent,int[] options,int selected,String suffix,boolean idle){
         Spinner s=new Spinner(this);String[] labels=new String[options.length];int index=0;
