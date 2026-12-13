@@ -14,14 +14,14 @@ import io.karoomedia.protocol.MusicUi;
 /** Rider-facing setup; the ride field itself never contains debug output or controls. */
 public final class MusicDisplayActivity extends Activity {
     private final Handler h=new Handler(Looper.getMainLooper());
-    private TextView status,details;
+    private TextView status,connectionHint,details;
     private Button pair,connect,qr;
     private Switch theme;
     private Spinner size;
     private ImageView preview;
     private LinearLayout advanced;
     private PairingUi pairing;
-    private boolean connectAfterPermission;
+    private boolean connectAfterPermission,styled,lastBusy;
     private DisplayState last;
     private int lastSize=-1;
     private boolean lastTheme,lastStale;
@@ -46,6 +46,7 @@ public final class MusicDisplayActivity extends Activity {
         MusicUi.header(layout,R.drawable.ic_karoo_music,"Karoo Music","Music display");
         LinearLayout connection=MusicUi.card(layout);
         status=label(connection,"",18);
+        connectionHint=label(connection,"",13);
         pairing=new PairingUi(this,MusicDemand::busy);
         connect=button(connection,"Connect",()->{
             if(MusicDemand.busy())MusicDemand.stop(this);else startConnection();
@@ -85,7 +86,17 @@ public final class MusicDisplayActivity extends Activity {
         if(preview==null)return;
         boolean busy=MusicDemand.busy(),saved=PairingStore.exists(this);
         DisplayState state=DisplayState.current;
-        status.setText((saved?"Pairing saved":"Not paired")+"\n"+(busy?state.friendlyStatus():"Inactive"));
+        boolean connected=busy&&state.received>0&&!state.stale();
+        status.setText((saved?"Pairing saved":"Not paired")+"\n"+(connected?"Connected":busy?state.friendlyStatus():"Inactive"));
+        status.setTextColor(connected?MusicUi.TEAL:MusicUi.INK);
+        String msg=MusicDisplayService.message;
+        connectionHint.setText(connected?(state.idle()?"No music playing":"Receiving music information"):
+                busy?"Searching stops after 10 minutes without a connection":
+                msg.equals("Connection timed out")?"Previous connection timed out":
+                msg.startsWith("FAIL:")?msg:"Bluetooth search is off.");
+        if(!styled||lastBusy!=busy){
+            MusicUi.button(connect,true,busy?MusicUi.STOP:MusicUi.TEAL);styled=true;lastBusy=busy;
+        }
         pair.setText(saved?"Delete pairing":"Pair phone");
         qr.setVisibility(saved?View.VISIBLE:View.GONE);
         qr.setEnabled(!busy);
