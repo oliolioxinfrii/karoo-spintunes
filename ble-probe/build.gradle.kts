@@ -8,8 +8,8 @@ android {
         applicationId = "io.karoomedia.bleprobe"
         minSdk = 26
         targetSdk = 27
-        versionCode = 20
-        versionName = "0.20"
+        versionCode = 21
+        versionName = "0.21"
     }
     sourceSets.getByName("main").java.srcDir("../probe-shared/src/main/java")
     compileOptions {

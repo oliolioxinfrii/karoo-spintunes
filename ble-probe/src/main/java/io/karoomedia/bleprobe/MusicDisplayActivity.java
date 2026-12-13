@@ -61,7 +61,7 @@ public final class MusicDisplayActivity extends Activity {
         theme=new Switch(this);theme.setText("Dark ride theme");theme.setChecked(getSharedPreferences("music_display",MODE_PRIVATE).getBoolean("dark",false));
         theme.setOnCheckedChangeListener((v,on)->{getSharedPreferences("music_display",MODE_PRIVATE).edit().putBoolean("dark",on).apply();render();});
         display.addView(theme);
-        label(layout,"Start Karoo Music on your phone, then connect here or tap the inactive ride field. Disconnect using this screen or the field’s power button. Saved pairing is retained.",14);
+        label(layout,"Start Karoo Music on your phone, then connect here or tap the inactive ride field. Disconnect using this screen or by double-tapping the active ride field. Saved pairing is retained.",14);
         advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);
         button(layout,"Preview & diagnostics",()->{
             boolean show=advanced.getVisibility()!=View.VISIBLE;

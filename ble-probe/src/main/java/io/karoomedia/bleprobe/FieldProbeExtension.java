@@ -8,7 +8,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
-import android.view.View;
+import android.net.Uri;
+import java.util.UUID;
 import android.widget.RemoteViews;
 import io.hammerhead.karooext.extension.DataTypeImpl;
 import io.hammerhead.karooext.extension.KarooExtension;
@@ -25,7 +26,7 @@ import kotlin.Unit;
 public final class FieldProbeExtension extends KarooExtension {
     private static final String ID="karoo-display-probe",TAG="KarooFieldProbe";
     private final List<DataTypeImpl> types=Collections.singletonList(new Field());
-    public FieldProbeExtension(){super(ID,"0.20");}
+    public FieldProbeExtension(){super(ID,"0.21");}
     @Override public List<DataTypeImpl> getTypes(){return types;}
     private static final class Field extends DataTypeImpl {
         Field(){super(ID,"music");}
@@ -44,12 +45,26 @@ public final class FieldProbeExtension extends KarooExtension {
             PendingIntent start=preview?null:PendingIntent.getBroadcast(context,71,
                     new Intent(context,MusicFieldAction.class).setAction(MusicFieldAction.CONNECT),
                     PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            PendingIntent stop=preview?null:PendingIntent.getBroadcast(context,72,
-                    new Intent(context,MusicFieldAction.class).setAction(MusicFieldAction.DISCONNECT),
-                    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            String fieldId=UUID.randomUUID().toString();
             class Draw implements Runnable {
                 long lastDraw=-1000,lastTick=Long.MIN_VALUE;
                 DisplayState last;boolean lastDark,lastStale,lastBusy;
+                PendingIntent activeTap;
+                int tapSession=-1;
+                void clearTap(){if(activeTap!=null){activeTap.cancel();activeTap=null;}tapSession=-1;}
+                PendingIntent activeAction(){
+                    int session=MusicDemand.generation();
+                    if(activeTap==null||tapSession!=session){
+                        clearTap();tapSession=session;
+                        Intent action=new Intent(context,MusicFieldAction.class)
+                                .setAction(MusicFieldAction.ACTIVE_TAP)
+                                .setData(Uri.parse("karoo-music://field/"+fieldId+"/"+session))
+                                .putExtra("field",fieldId).putExtra("session",session);
+                        activeTap=PendingIntent.getBroadcast(context,72,action,
+                                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+                    }
+                    return activeTap;
+                }
                 void request(){
                     if(cancelled.get())return;
                     h.removeCallbacks(this);
@@ -64,11 +79,10 @@ public final class FieldProbeExtension extends KarooExtension {
                         if(state!=last||dark!=lastDark||stale!=lastStale||busy!=lastBusy||tick!=lastTick){
                             RemoteViews view=new RemoteViews(context.getPackageName(),R.layout.music_field);
                             view.setImageViewBitmap(R.id.music_field_image,MusicFieldRenderer.render(width,height,kind,state,dark));
-                            view.setViewVisibility(R.id.music_field_disconnect,busy?View.VISIBLE:View.GONE);
                             if(!preview){
-                                view.setOnClickPendingIntent(R.id.music_field_image,busy?null:start);
-                                view.setOnClickPendingIntent(R.id.music_field_disconnect,stop);
-                                view.setContentDescription(R.id.music_field_image,busy?"Music display":"Connect phone");
+                                if(!busy)clearTap();
+                                view.setOnClickPendingIntent(R.id.music_field_image,busy?activeAction():start);
+                                view.setContentDescription(R.id.music_field_image,busy?"Music display. Double tap to disconnect":"Connect phone");
                             }
                             emitter.updateView(view);last=state;lastDark=dark;lastStale=stale;lastBusy=busy;lastTick=tick;
                             lastDraw=SystemClock.uptimeMillis();
@@ -87,7 +101,7 @@ public final class FieldProbeExtension extends KarooExtension {
             Draw draw=new Draw();
             Runnable listener=draw::request;
             SharedPreferences.OnSharedPreferenceChangeListener theme=(p,key)->{if("dark".equals(key))draw.request();};
-            Runnable cleanup=()->{h.removeCallbacks(draw);DisplayState.unobserve(listener);prefs.unregisterOnSharedPreferenceChangeListener(theme);};
+            Runnable cleanup=()->{h.removeCallbacks(draw);draw.clearTap();DisplayState.unobserve(listener);prefs.unregisterOnSharedPreferenceChangeListener(theme);};
             draw.cleanup=cleanup;
             emitter.setCancellable(()->{cancelled.set(true);h.post(cleanup);Log.i(TAG,"Field stopped");return Unit.INSTANCE;});
             h.post(()->{

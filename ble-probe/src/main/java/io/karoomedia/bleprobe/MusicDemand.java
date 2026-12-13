@@ -17,6 +17,7 @@ final class MusicDemand {
     private static int sequence;
     private MusicDemand(){}
     static boolean busy(){return requested||MusicDisplayService.running;}
+    static int generation(){return sequence;}
     static String prerequisite(Context c){
         if(!PairingStore.exists(c))return "Pair phone first";
         if(c.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED
