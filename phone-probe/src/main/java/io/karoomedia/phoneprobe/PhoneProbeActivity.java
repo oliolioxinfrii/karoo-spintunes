@@ -105,7 +105,7 @@ public final class PhoneProbeActivity extends Activity {
         pair.setEnabled(!running);
         diagnostic.setEnabled(!running);
         stop.setEnabled(running || PhoneAvailability.enabled(this));
-        status.setText("Karoo Phone Probe v0.12 — " + (running ? "Service running" : "Service stopped")
+        status.setText("Karoo Phone Probe v0.13 — " + (running ? "Service running" : "Service stopped")
                 + "\n" + (PhoneAvailability.enabled(this) ? "Automatic availability enabled" : "Automatic availability disabled")
                 + "\n" + (saved ? "Pairing credential saved" : "No saved pairing — select Pair / forget"));
         String messages = PhoneBridgeService.messages();

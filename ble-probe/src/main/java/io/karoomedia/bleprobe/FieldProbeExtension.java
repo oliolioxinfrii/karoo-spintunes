@@ -19,7 +19,7 @@ import kotlin.Unit;
 public final class FieldProbeExtension extends KarooExtension {
     private static final String ID="karoo-display-probe",TAG="KarooFieldProbe";
     private final List<DataTypeImpl> types=Collections.singletonList(new Field());
-    public FieldProbeExtension(){super(ID,"0.16");}
+    public FieldProbeExtension(){super(ID,"0.17");}
     @Override public List<DataTypeImpl> getTypes(){return types;}
     private static final class Field extends DataTypeImpl {
         Field(){super(ID,"music");}
@@ -34,16 +34,17 @@ public final class FieldProbeExtension extends KarooExtension {
             // Only live views contribute demand, not profile-editor previews.
             MusicDemand.ViewHandle demand=config.getPreview()?null:new MusicDemand.ViewHandle(context);
             Runnable draw=new Runnable(){
-                DisplayState last;boolean lastDark,lastStale;
+                DisplayState last;boolean lastDark,lastStale;long lastTick=Long.MIN_VALUE;
                 @Override public void run(){
                     if(cancelled.get())return;
                     try{
                         DisplayState state=config.getPreview()?sample:DisplayState.current;
                         boolean dark=context.getSharedPreferences("music_display",Context.MODE_PRIVATE).getBoolean("dark",false),stale=state.stale();
-                        if(state!=last||dark!=lastDark||stale!=lastStale){
+                        long tick=state.progressTick(kind);
+                        if(state!=last||dark!=lastDark||stale!=lastStale||tick!=lastTick){
                             RemoteViews view=new RemoteViews(context.getPackageName(),R.layout.music_field);
                             view.setImageViewBitmap(R.id.music_field_image,MusicFieldRenderer.render(width,height,kind,state,dark));
-                            emitter.updateView(view);last=state;lastDark=dark;lastStale=stale;
+                            emitter.updateView(view);last=state;lastDark=dark;lastStale=stale;lastTick=tick;
                         }
                         if(!cancelled.get())h.postDelayed(this,1100);
                     }catch(RuntimeException e){Log.e(TAG,"Field rendering failed",e);if(demand!=null)demand.close();}

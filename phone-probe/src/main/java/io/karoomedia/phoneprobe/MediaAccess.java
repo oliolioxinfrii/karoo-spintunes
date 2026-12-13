@@ -11,7 +11,6 @@ import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 
 final class MediaAccess {
-    private static final String YOUTUBE_MUSIC = "com.google.android.apps.youtube.music";
     private MediaAccess() {}
 
     static ComponentName component(Context context) {
@@ -22,10 +21,12 @@ final class MediaAccess {
         MediaController selected = null;
         MediaSessionManager manager = context.getSystemService(MediaSessionManager.class);
         for (MediaController c : manager.getActiveSessions(component(context))) {
-            if (!YOUTUBE_MUSIC.equals(c.getPackageName())) continue;
-            if (selected == null) selected = c;
             PlaybackState s = c.getPlaybackState();
-            if (s != null && s.getState() == PlaybackState.STATE_PLAYING) return c;
+            if (s == null) continue;
+            if (s.getState() == PlaybackState.STATE_PLAYING) return c;
+            if (selected == null && c.getMetadata() != null &&
+                    (s.getState() == PlaybackState.STATE_PAUSED || s.getState() == PlaybackState.STATE_BUFFERING))
+                selected = c;
         }
         return selected;
     }
@@ -47,13 +48,16 @@ final class MediaAccess {
             position += (long) (Math.max(0, SystemClock.elapsedRealtime() - state.getLastPositionUpdateTime())
                     * state.getPlaybackSpeed());
         if (position >= 0 && duration >= 0) position = Math.min(position, duration);
+        double speed=state==null?0:state.getPlaybackSpeed();
+        if(!Double.isFinite(speed)||Math.abs(speed)>16)speed=0;
         JSONObject snapshot = new JSONObject();
         snapshot.put("title", field(metadata, MediaMetadata.METADATA_KEY_TITLE));
         snapshot.put("artist", field(metadata, MediaMetadata.METADATA_KEY_ARTIST));
         snapshot.put("album", field(metadata, MediaMetadata.METADATA_KEY_ALBUM));
-        snapshot.put("state", controller == null ? "No YouTube Music session" : stateName(state));
+        snapshot.put("state", controller == null ? "No music playing" : stateName(state));
         snapshot.put("position", position);
         snapshot.put("duration", duration);
+        snapshot.put("speed", speed);
         snapshot.put("actions", 0); // Retain the existing wire schema; never advertise controls.
         snapshot.put("result", result);
         cache.describe(snapshot);

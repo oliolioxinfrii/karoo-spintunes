@@ -31,7 +31,10 @@ public final class MusicDisplayService extends Service {
     private BluetoothLeScanner scanner;
     private ScanCallback scan;
     private BluetoothGatt gatt;
-    private BluetoothGattCharacteristic auth,data;
+    private BluetoothGattCharacteristic auth,data,changed;
+    private ChangeSignal signal;
+    private boolean dirty;
+    private int signalsReceived;
     private byte[] key,phoneNonce,karooNonce;
     private MediaChannel channel;
     private MediaChannel.FrameReader frame;
@@ -143,7 +146,8 @@ public final class MusicDisplayService extends Service {
             if(status!=BluetoothGatt.GATT_SUCCESS){retry("FAIL: discovery status="+status);return;}
             BluetoothGattService s=g.getService(ProbeAuth.SERVICE);
             auth=s==null?null:s.getCharacteristic(ProbeAuth.AUTH);data=s==null?null:s.getCharacteristic(ArtworkWire.DATA);
-            if(auth==null||data==null){finish("FAIL: companion V3 missing; install both new APKs");return;}
+            changed=s==null?null:s.getCharacteristic(ArtworkWire.CHANGED);
+            if(auth==null||data==null||changed==null){finish("FAIL: companion V4 missing; install both new APKs");return;}
             read(auth,"phone nonce");
         });}
         @Override public void onMtuChanged(BluetoothGatt g,int mtu,int status){h.post(()->{
@@ -152,25 +156,21 @@ public final class MusicDisplayService extends Service {
             if(status==BluetoothGatt.GATT_SUCCESS)chunk=ArtworkWire.chunk(mtu);
             else {retry("FAIL: MTU negotiation status="+status);return;}
             report("Negotiated ATT MTU="+mtu+" chunk="+chunk);
-            try{
-                BluetoothGattDescriptor cccd=data.getDescriptor(ArtworkWire.CCCD);
-                if(cccd==null||!g.setCharacteristicNotification(data,true)
-                        ||!cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                        ||!g.writeDescriptor(cccd)){
-                    retry("FAIL: notification subscription rejected");return;
-                }
-                arm("subscribe",15000);
-            }catch(RuntimeException e){retry("FAIL: subscribe "+e.getClass().getSimpleName());}
+            subscribe(data,"subscribe data");
         });}
         @Override public void onDescriptorWrite(BluetoothGatt g,BluetoothGattDescriptor descriptor,int status){
             h.post(()->{
                 if(g!=gatt)return;
-                if(!"subscribe".equals(stage)||status!=BluetoothGatt.GATT_SUCCESS
-                        ||!ArtworkWire.CCCD.equals(descriptor.getUuid())
-                        ||!ArtworkWire.DATA.equals(descriptor.getCharacteristic().getUuid())){
+                if(status!=BluetoothGatt.GATT_SUCCESS||!ArtworkWire.CCCD.equals(descriptor.getUuid())){
                     retry("FAIL: notification subscription status="+status);return;
                 }
-                report("PASS: notification subscription");
+                if("subscribe data".equals(stage)&&ArtworkWire.DATA.equals(descriptor.getCharacteristic().getUuid())){
+                    subscribe(changed,"subscribe changes");return;
+                }
+                if(!"subscribe changes".equals(stage)||!ArtworkWire.CHANGED.equals(descriptor.getCharacteristic().getUuid())){
+                    finish("FAIL: unexpected notification subscription");return;
+                }
+                report("PASS: data and change notification subscriptions");
                 stage="ready";send(new byte[]{ArtworkWire.REFRESH},-1);
             });
         }
@@ -179,6 +179,16 @@ public final class MusicDisplayService extends Service {
             h.post(()->{
                 if(g!=gatt)return;
                 try{
+                    if(ArtworkWire.CHANGED.equals(characteristic.getUuid())){
+                        if(signal==null)throw new SecurityException("unexpected change hint");
+                        signal.accept(value);
+                        dirty=true;
+                        report("PASS: media change notification "+(++signalsReceived));
+                        if("ready".equals(stage)){
+                            h.removeCallbacks(refresh);h.post(refresh);
+                        }
+                        return;
+                    }
                     if(!ArtworkWire.DATA.equals(characteristic.getUuid())||!"data response".equals(stage)
                             ||frame==null||completedRecord!=null)throw new IllegalStateException("unexpected notification");
                     completedRecord=frame.add(value);
@@ -210,6 +220,7 @@ public final class MusicDisplayService extends Service {
                 if(ProbeAuth.AUTH.equals(c.getUuid())&&"Karoo nonce".equals(stage))read(auth,"phone proof");
                 else if(ProbeAuth.AUTH.equals(c.getUuid())&&"Karoo proof".equals(stage)){
                     channel=new MediaChannel(key,phoneNonce,karooNonce,false);
+                    signal=new ChangeSignal(key,phoneNonce,karooNonce);
                     Arrays.fill(key,(byte)0);key=phoneNonce=karooNonce=null;
                     report("PASS: saved pairing verified; mutually authenticated encrypted session");
                     if(g.requestMtu(247))arm("mtu",15000);
@@ -222,6 +233,17 @@ public final class MusicDisplayService extends Service {
             }catch(Exception e){finish("FAIL: "+stage+" "+e.getClass().getSimpleName());}
         });}
     };
+    private void subscribe(BluetoothGattCharacteristic c,String name){
+        try{
+            BluetoothGattDescriptor d=c.getDescriptor(ArtworkWire.CCCD);
+            if(d==null||!gatt.setCharacteristicNotification(c,true)
+                    ||!d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    ||!gatt.writeDescriptor(d)){
+                retry("FAIL: "+name+" rejected");return;
+            }
+            arm(name,15000);
+        }catch(RuntimeException e){retry("FAIL: "+name+" "+e.getClass().getSimpleName());}
+    }
     private void read(BluetoothGattCharacteristic c,String s){
         try{if(gatt.readCharacteristic(c))arm(s,15000);else retry("FAIL: "+s+" rejected");}
         catch(RuntimeException e){retry("FAIL: "+s+" "+e.getClass().getSimpleName());}
@@ -234,6 +256,7 @@ public final class MusicDisplayService extends Service {
     private void send(byte[] request,int block){
         if(!running||!"ready".equals(stage)||channel==null)return;
         h.removeCallbacks(refresh);requestedBlock=block;
+        if(block==-1)dirty=false;
         try{
             frame=new MediaChannel.FrameReader(chunk);writeAck=false;completedRecord=null;
             write(data,channel.seal(request),"data response");
@@ -280,7 +303,7 @@ public final class MusicDisplayService extends Service {
                 int block=image.size()/ArtworkWire.BLOCK;
                 send(ArtworkWire.request(block),block);
             }
-        }else h.postDelayed(refresh,2000);
+        }else h.postDelayed(refresh,dirty?0:ArtworkWire.SYNC_MS);
     }
     private static Bitmap decode(byte[] jpeg,int max)throws Exception{
         BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
@@ -324,8 +347,9 @@ public final class MusicDisplayService extends Service {
             try{old.close();}catch(RuntimeException e){Log.w(TAG,"GATT close failed");}
         }
         if(channel!=null)channel.close();channel=null;
+        if(signal!=null)signal.close();signal=null;dirty=false;signalsReceived=0;
         if(key!=null)Arrays.fill(key,(byte)0);key=phoneNonce=karooNonce=null;
-        auth=data=null;frame=null;completedRecord=null;writeAck=false;image=null;decoded=null;
+        auth=data=changed=null;frame=null;completedRecord=null;writeAck=false;image=null;decoded=null;
         imageId=previewId="";imageBytes=previewBytes=0;chunk=20;snapshots=0;stage="";
         if(lease!=null){lease.release();lease=null;}
     }

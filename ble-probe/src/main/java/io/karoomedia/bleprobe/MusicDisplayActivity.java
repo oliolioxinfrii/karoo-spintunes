@@ -18,6 +18,10 @@ public final class MusicDisplayActivity extends Activity {
     private Spinner size;
     private Switch theme,automatic;
     private boolean updatingSwitch;
+    private DisplayState last;
+    private int lastSize=-1;
+    private boolean lastTheme,lastStale;
+    private long lastTick=Long.MIN_VALUE;
     private final int[][] dimensions={{240,240},{480,120},{480,240},{480,360},{480,720}};
     private final Runnable update=new Runnable(){
         @Override public void run(){
@@ -69,8 +73,12 @@ public final class MusicDisplayActivity extends Activity {
         start.setEnabled(!running&&saved);stop.setEnabled(running||MusicDemand.enabled(this));pair.setEnabled(!running);
         updatingSwitch=true;automatic.setChecked(MusicDemand.enabled(this));updatingSwitch=false;
         status.setText((saved?"Pairing credential saved":"No saved pairing — select Pair / forget")+"\n"+MusicDisplayService.message);
-        preview.setImageBitmap(MusicFieldRenderer.render(dimensions[n][0],dimensions[n][1],
-                MusicFieldRenderer.Kind.values()[n],DisplayState.current,theme.isChecked()));
+        DisplayState state=DisplayState.current;MusicFieldRenderer.Kind kind=MusicFieldRenderer.Kind.values()[n];
+        boolean dark=theme.isChecked(),stale=state.stale();long tick=state.progressTick(kind);
+        if(state!=last||n!=lastSize||dark!=lastTheme||stale!=lastStale||tick!=lastTick){
+            preview.setImageBitmap(MusicFieldRenderer.render(dimensions[n][0],dimensions[n][1],kind,state,dark));
+            last=state;lastSize=n;lastTheme=dark;lastStale=stale;lastTick=tick;
+        }
     }
     @Override protected void onResume(){super.onResume();h.removeCallbacks(update);h.post(update);}
     @Override protected void onPause(){h.removeCallbacks(update);if(pairing!=null)pairing.close();super.onPause();}

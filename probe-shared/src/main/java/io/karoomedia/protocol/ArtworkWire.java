@@ -5,9 +5,11 @@ import java.security.GeneralSecurityException;
 import java.util.UUID;
 import java.util.Arrays;
 
-/** V3 notification characteristic: same authenticated record layer, bounded JPEG blocks. */
+/** V4 notification characteristics: same authenticated record layer, bounded JPEG blocks. */
 public final class ArtworkWire {
-    public static final UUID DATA = UUID.fromString("9b751b06-64e3-4ef4-9ce1-3ba88c65e721");
+    public static final UUID DATA = UUID.fromString("9b751b07-64e3-4ef4-9ce1-3ba88c65e721");
+    public static final UUID CHANGED = UUID.fromString("9b751b08-64e3-4ef4-9ce1-3ba88c65e721");
+    public static final long SYNC_MS = 60000, STALE_MS = 90000, PEER_IDLE_MS = 150000;
     public static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     public static final int MAX_IMAGE = 65536, TARGET_IMAGE = 32768, MAX_DIMENSION = 480, BLOCK = 3072;
     public static final int PREVIEW_MAX = 3072, PREVIEW_DIMENSION = 96;

@@ -36,6 +36,7 @@ import io.karoomedia.protocol.ProbeKey;
 import io.karoomedia.protocol.PairingStore;
 import io.karoomedia.protocol.MediaChannel;
 import io.karoomedia.protocol.ArtworkWire;
+import io.karoomedia.protocol.ChangeSignal;
 import java.security.GeneralSecurityException;
 import android.content.Intent;
 import android.app.NotificationManager;
@@ -69,7 +70,11 @@ public final class PhoneBridgeService extends Service {
     private MediaChannel channel;
     private byte[] pendingFrame;
     private int frameOffset;
-    private BluetoothGattCharacteristic stream;
+    private BluetoothGattCharacteristic stream, changed;
+    private ChangeSignal signal;
+    private MediaWatch watch;
+    private boolean signalSubscribed, signalPending;
+    private int signalsSent;
     private boolean subscribed, notificationInFlight;
     private final Runnable notifyTimeout = () -> recover("FAIL: notification callback timed out");
     private final RetryBackoff backoff = new RetryBackoff();
@@ -123,7 +128,7 @@ public final class PhoneBridgeService extends Service {
                     .build();
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
             report("PASS: connectedDevice foreground service started");
-            if (music) report("Read-only music display V3; automatic availability enabled");
+            if (music) report("Read-only music display V4; event-driven availability enabled");
             startTest();
         } catch (RuntimeException e) {
             finishTest("FAIL: foreground service start: " + e.getClass().getSimpleName());
@@ -152,7 +157,7 @@ public final class PhoneBridgeService extends Service {
                     finishTest("FAIL: media access revoked");
                     return;
                 }
-                if(music && peer!=null && SystemClock.elapsedRealtime()-lastPeerRequest > 45000){
+                if(music && peer!=null && SystemClock.elapsedRealtime()-lastPeerRequest > ArtworkWire.PEER_IDLE_MS){
                     recover("Peer idle timeout; reopening companion server");return;
                 }
                 handler.postDelayed(this, 10000);
@@ -217,6 +222,11 @@ public final class PhoneBridgeService extends Service {
                 stream.addDescriptor(new BluetoothGattDescriptor(ArtworkWire.CCCD,
                         BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE));
                 service.addCharacteristic(stream);
+                changed=new BluetoothGattCharacteristic(ArtworkWire.CHANGED,
+                        BluetoothGattCharacteristic.PROPERTY_NOTIFY,0);
+                changed.addDescriptor(new BluetoothGattDescriptor(ArtworkWire.CCCD,
+                        BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE));
+                service.addCharacteristic(changed);
             }
             if (!server.addService(service)) { recover("FAIL: addService rejected"); return; }
             handler.postDelayed(() -> {
@@ -316,11 +326,12 @@ public final class PhoneBridgeService extends Service {
             @Override public void onDescriptorReadRequest(BluetoothDevice device,int id,int offset,BluetoothGattDescriptor descriptor) {
                 handler.post(() -> {
                     if (attempt != generation || server == null) return;
+                    boolean isSignal=ArtworkWire.CHANGED.equals(descriptor.getCharacteristic().getUuid());
                     boolean valid = offset == 0 && device.equals(peer) && channel != null
                             && ArtworkWire.CCCD.equals(descriptor.getUuid())
-                            && ArtworkWire.DATA.equals(descriptor.getCharacteristic().getUuid());
+                            && (isSignal || ArtworkWire.DATA.equals(descriptor.getCharacteristic().getUuid()));
                     respond(device,id,valid ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE,
-                            valid ? (subscribed ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                            valid ? ((isSignal?signalSubscribed:subscribed) ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                                     : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE) : null);
                 });
             }
@@ -330,17 +341,27 @@ public final class PhoneBridgeService extends Service {
                 byte[] copy = value == null ? new byte[0] : value.clone();
                 handler.post(() -> {
                     if (attempt != generation || server == null || !responseNeeded) return;
+                    boolean isSignal=ArtworkWire.CHANGED.equals(descriptor.getCharacteristic().getUuid());
                     boolean valid = device.equals(peer) && channel != null && !prepared && offset == 0
                             && pendingFrame == null && !notificationInFlight
                             && ArtworkWire.CCCD.equals(descriptor.getUuid())
-                            && ArtworkWire.DATA.equals(descriptor.getCharacteristic().getUuid())
+                            && (isSignal || ArtworkWire.DATA.equals(descriptor.getCharacteristic().getUuid()))
                             && (Arrays.equals(copy,BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
                             || Arrays.equals(copy,BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE));
+                    boolean enable=Arrays.equals(copy,BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                    if (valid && isSignal && enable && !subscribed) valid=false;
                     if (valid) {
-                        subscribed = Arrays.equals(copy,BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-                        report("Notification subscription=" + subscribed);
+                        if(isSignal) signalSubscribed=enable; else subscribed=enable;
+                        report((isSignal?"Change":"Data")+" notification subscription="+enable);
                     }
-                    respond(device,id,valid ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE,null);
+                    if(respond(device,id,valid ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE,null)&&valid&&isSignal){
+                        if(watch!=null){watch.close();watch=null;}
+                        signalPending=false;
+                        if(enable){
+                            try{watch=new MediaWatch(PhoneBridgeService.this,handler,PhoneBridgeService.this::mediaChanged);watch.start();}
+                            catch(RuntimeException e){recover("FAIL: media callback registration "+e.getClass().getSimpleName());}
+                        }
+                    }
                 });
             }
 
@@ -374,6 +395,7 @@ public final class PhoneBridgeService extends Service {
                                 backoff.reset();
                                 byte[] response;
                                 if (command.length == 1 && command[0] == ArtworkWire.REFRESH) {
+                                    signalPending=false;
                                     response = MediaAccess.execute(PhoneBridgeService.this, artwork, artCache);
                                     if (++snapshots == 1 || snapshots % 10 == 0)
                                         report("Encrypted media snapshots prepared: " + snapshots);
@@ -413,7 +435,10 @@ public final class PhoneBridgeService extends Service {
                         phase = 4;
                         if (authenticated) {
                             try {
-                                if (music) channel = new MediaChannel(key, phoneNonce, karooNonce, true);
+                                if (music) {
+                                    channel = new MediaChannel(key, phoneNonce, karooNonce, true);
+                                    signal = new ChangeSignal(key,phoneNonce,karooNonce);
+                                }
                                 status = BluetoothGatt.GATT_SUCCESS;
                             } catch (GeneralSecurityException e) {
                                 authenticated = false;
@@ -433,23 +458,35 @@ public final class PhoneBridgeService extends Service {
     // Android requires waiting for onNotificationSent before the next notification.
     // Clear the frame after its last chunk is accepted; a new request may queue a
     // frame before the last callback, but cannot send until that callback arrives.
+    private void mediaChanged(){
+        if(!running||!signalSubscribed||channel==null)return;
+        signalPending=true;pumpNotification();
+    }
     private void pumpNotification() {
-        if (notificationInFlight || pendingFrame == null || server == null || peer == null || !subscribed) return;
-        int end = Math.min(frameOffset + chunkSize, pendingFrame.length);
-        byte[] part = Arrays.copyOfRange(pendingFrame, frameOffset, end);
+        if (notificationInFlight || server == null || peer == null || !subscribed) return;
+        boolean event=pendingFrame==null;
+        if(event&&(!signalSubscribed||!signalPending||signal==null))return;
         try {
+            int end=event?0:Math.min(frameOffset+chunkSize,pendingFrame.length);
+            byte[] part=event?signal.next():Arrays.copyOfRange(pendingFrame,frameOffset,end);
+            BluetoothGattCharacteristic target=event?changed:stream;
             notificationInFlight = true;
             boolean accepted;
             if (Build.VERSION.SDK_INT >= 33) {
-                accepted = server.notifyCharacteristicChanged(peer,stream,false,part) == BluetoothStatusCodes.SUCCESS;
+                accepted = server.notifyCharacteristicChanged(peer,target,false,part) == BluetoothStatusCodes.SUCCESS;
             } else {
-                accepted = stream.setValue(part) && server.notifyCharacteristicChanged(peer,stream,false);
+                accepted = target.setValue(part) && server.notifyCharacteristicChanged(peer,target,false);
             }
             if (!accepted) { recover("FAIL: notification rejected"); return; }
-            frameOffset = end;
-            if (end == pendingFrame.length) { pendingFrame = null; frameOffset = 0; }
+            if(event){
+                signalPending=false;
+                report("Media change notification "+(++signalsSent));
+            }else{
+                frameOffset = end;
+                if (end == pendingFrame.length) { pendingFrame = null; frameOffset = 0; }
+            }
             handler.postDelayed(notifyTimeout,10000);
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             recover("FAIL: notification " + e.getClass().getSimpleName());
         }
     }
@@ -466,6 +503,9 @@ public final class PhoneBridgeService extends Service {
     private void clearPeer() {
         peer = null;
         handler.removeCallbacks(notifyTimeout);
+        if(watch!=null){watch.close();watch=null;}
+        if(signal!=null){signal.close();signal=null;}
+        signalSubscribed=signalPending=false;signalsSent=0;
         subscribed = notificationInFlight = false;
         chunkSize = MediaChannel.CHUNK;
         artCache.clear();
@@ -495,7 +535,7 @@ public final class PhoneBridgeService extends Service {
             server = null;
         }
         clearPeer();
-        stream = null;
+        stream = changed = null;
         if (key != null) Arrays.fill(key, (byte) 0);
         key = null;
         artwork = null;

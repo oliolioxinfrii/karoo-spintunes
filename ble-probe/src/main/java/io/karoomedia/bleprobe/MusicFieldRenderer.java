@@ -69,6 +69,17 @@ final class MusicFieldRenderer {
     private void drawText(StaticLayout l,float x,float y){c.save();c.translate(x,y);l.draw(c);c.restore();}
     private static String time(long ms){if(ms<0)return "--:--";long sec=ms/1000;return String.format(Locale.ROOT,"%d:%02d",sec/60,sec%60);}
     private void draw(float w,float h,Kind k,DisplayState s){
+        if(s.idle()||s.received==0||s.stale()){
+            String label=s.stale()?"Connection stale":s.title;
+            float pad=10, size=Math.min(k==Kind.SQUARE?21:26,Math.max(12,h*.17f));
+            TextPaint t=new TextPaint(Paint.ANTI_ALIAS_FLAG);t.setColor(secondary);t.setTextSize(size);
+            t.setTypeface(Typeface.create("sans-serif",Typeface.NORMAL));
+            StaticLayout l=StaticLayout.Builder.obtain(label,0,label.length(),t,Math.max(1,(int)(w-2*pad)))
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).setMaxLines(3)
+                    .setEllipsize(TextUtils.TruncateAt.END).build();
+            drawText(l,pad,Math.max(0,(h-l.getHeight())/2));
+            return;
+        }
         if(k==Kind.SQUARE){art(3,3,w-6,h-6,s);return;}
         boolean full=k==Kind.FULL,half=k==Kind.HALF,compact=k==Kind.COMPACT;
         float pad=full||half?12:8,gap=full||half?14:12, available=Math.max(1,h-2*pad);
