@@ -6,12 +6,15 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.*;
 import android.widget.*;
+import io.karoomedia.protocol.PairingStore;
+import io.karoomedia.protocol.PairingUi;
 
 public final class MusicDisplayActivity extends Activity {
     private final Handler h=new Handler(Looper.getMainLooper());
     private ImageView preview;
     private TextView status;
-    private Button start,stop;
+    private Button start,stop,pair;
+    private PairingUi pairing;
     private Spinner size;
     private Switch theme;
     private final int[][] dimensions={{240,240},{480,120},{480,240},{480,360},{480,720}};
@@ -23,8 +26,12 @@ public final class MusicDisplayActivity extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
+        pairing=new PairingUi(this,()->MusicDisplayService.running);
+        pair=new Button(this);pair.setText("Pair / forget");
+        pair.setOnClickListener(v->pairing.open(true));layout.addView(pair);
         start=new Button(this);start.setText("Connect music display");
         start.setOnClickListener(v->{
+            if(!PairingStore.exists(this)){pairing.open(true);return;}
             if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
                 requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;}
             startForegroundService(new Intent(this,MusicDisplayService.class).setAction(MusicDisplayService.START));
@@ -47,11 +54,12 @@ public final class MusicDisplayActivity extends Activity {
     }
     private void render(){
         if(preview==null)return;int n=Math.max(0,size.getSelectedItemPosition());
-        start.setEnabled(!MusicDisplayService.running);stop.setEnabled(MusicDisplayService.running);
-        status.setText(MusicDisplayService.message);
+        boolean running=MusicDisplayService.running,saved=PairingStore.exists(this);
+        start.setEnabled(!running&&saved);stop.setEnabled(running);pair.setEnabled(!running);
+        status.setText((saved?"Pairing credential saved":"No saved pairing — select Pair / forget")+"\n"+MusicDisplayService.message);
         preview.setImageBitmap(MusicFieldRenderer.render(dimensions[n][0],dimensions[n][1],
                 MusicFieldRenderer.Kind.values()[n],DisplayState.current,theme.isChecked()));
     }
     @Override protected void onResume(){super.onResume();h.removeCallbacks(update);h.post(update);}
-    @Override protected void onPause(){h.removeCallbacks(update);super.onPause();}
+    @Override protected void onPause(){h.removeCallbacks(update);if(pairing!=null)pairing.close();super.onPause();}
 }

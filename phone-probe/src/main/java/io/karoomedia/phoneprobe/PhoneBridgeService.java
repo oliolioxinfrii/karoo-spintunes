@@ -31,6 +31,7 @@ import android.os.ParcelUuid;
 import android.util.Log;
 import io.karoomedia.protocol.ProbeAuth;
 import io.karoomedia.protocol.ProbeKey;
+import io.karoomedia.protocol.PairingStore;
 import io.karoomedia.protocol.MediaChannel;
 import io.karoomedia.protocol.ArtworkWire;
 import java.security.GeneralSecurityException;
@@ -171,12 +172,22 @@ public final class PhoneBridgeService extends Service {
             }
             advertiser = adapter.getBluetoothLeAdvertiser();
             if (advertiser == null) { finishTest("FAIL: advertiser unavailable"); return; }
-            try { key = ProbeKey.consume(this); }
-            catch (IOException | IllegalArgumentException | SecurityException e) {
-                finishTest("FAIL: " + e.getMessage() + "; provision a fresh key via WSL");
-                return;
+            if (music) {
+                if (!PairingStore.exists(this)) { finishTest("FAIL: no saved pairing; use Pair / forget"); return; }
+                try { key = PairingStore.load(this); }
+                catch (Exception e) {
+                    finishTest("FAIL: saved pairing could not be loaded (" + e.getClass().getSimpleName() + ")");
+                    return;
+                }
+                report("PASS: saved pairing credential loaded");
+            } else {
+                try { key = ProbeKey.consume(this); }
+                catch (IOException | IllegalArgumentException | SecurityException e) {
+                    finishTest("FAIL: " + e.getMessage() + "; provision a fresh key via WSL");
+                    return;
+                }
+                report("PASS: ADB-provisioned key loaded");
             }
-            report("PASS: ADB-provisioned key loaded");
             server = manager.openGattServer(this, callbacks(attempt));
             if (server == null) { finishTest("FAIL: openGattServer returned null"); return; }
             BluetoothGattService service = new BluetoothGattService(ProbeAuth.SERVICE,
@@ -385,7 +396,7 @@ public final class PhoneBridgeService extends Service {
                         } else report("FAIL: Karoo proof mismatch");
                     }
                     if (responseNeeded && respond(device, id, status, null) && authenticated)
-                        report("PASS: Karoo proved possession of test key");
+                        report(music ? "PASS: saved pairing verified; Karoo authenticated" : "PASS: Karoo proved possession of test key");
                 });
             }
         };

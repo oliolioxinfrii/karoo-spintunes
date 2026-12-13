@@ -68,8 +68,10 @@ public final class MusicDisplayService extends Service {
             if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED
                     ||Settings.Secure.getInt(getContentResolver(),Settings.Secure.LOCATION_MODE,0)==0)
                 throw new IllegalStateException("Location permission/services required");
-            key=ProbeKey.consume(this);
-            report("PASS: ADB-provisioned key loaded");
+            if(!PairingStore.exists(this)){finish("FAIL: no saved pairing; use Pair / forget");return;}
+            try{key=PairingStore.load(this);}
+            catch(Exception e){finish("FAIL: saved pairing could not be loaded ("+e.getClass().getSimpleName()+")");return;}
+            report("PASS: saved pairing credential loaded");
             lease=new BluetoothLease(this,"music-display",this::report);
             lease.acquire(this::beginScan,()->finish("Bluetooth resource failure"));
         }catch(Exception e){finish("FAIL: "+e.getClass().getSimpleName()+": "+e.getMessage());}
@@ -193,7 +195,7 @@ public final class MusicDisplayService extends Service {
                 else if(ProbeAuth.AUTH.equals(c.getUuid())&&"Karoo proof".equals(stage)){
                     channel=new MediaChannel(key,phoneNonce,karooNonce,false);
                     Arrays.fill(key,(byte)0);key=phoneNonce=karooNonce=null;
-                    report("PASS: mutually authenticated encrypted session");
+                    report("PASS: saved pairing verified; mutually authenticated encrypted session");
                     if(g.requestMtu(247))arm("mtu",15000);
                     else finish("FAIL: MTU request rejected; no unverified fallback");
                 }else if(ArtworkWire.DATA.equals(c.getUuid())&&"data response".equals(stage)){

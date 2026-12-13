@@ -17,13 +17,16 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import io.karoomedia.protocol.PairingStore;
+import io.karoomedia.protocol.PairingUi;
 
 public final class PhoneProbeActivity extends Activity {
     private static final String[] BLE_PERMISSIONS = {
             Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE
     };
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private Button music, diagnostic, stop;
+    private Button music, diagnostic, stop, pair;
+    private PairingUi pairing;
     private TextView status, output;
     private final Runnable update = new Runnable() {
         @Override public void run() {
@@ -59,6 +62,11 @@ public final class PhoneProbeActivity extends Activity {
             });
             layout.addView(notifications);
         }
+        pairing = new PairingUi(this, () -> PhoneBridgeService.running);
+        pair = new Button(this);
+        pair.setText("Pair / forget");
+        pair.setOnClickListener(v -> pairing.open(false));
+        layout.addView(pair);
         music = new Button(this);
         music.setText("Start music display");
         music.setOnClickListener(v -> start(true));
@@ -90,17 +98,21 @@ public final class PhoneProbeActivity extends Activity {
 
     private void refresh() {
         boolean running = PhoneBridgeService.running;
-        music.setEnabled(!running);
+        boolean saved = PairingStore.exists(this);
+        music.setEnabled(!running && saved);
+        pair.setEnabled(!running);
         diagnostic.setEnabled(!running);
         stop.setEnabled(running);
-        status.setText("Karoo Phone Probe v0.9 — " + (running ? "Service running" : "Service stopped"));
+        status.setText("Karoo Phone Probe v0.10 — " + (running ? "Service running" : "Service stopped")
+                + "\n" + (saved ? "Pairing credential saved" : "No saved pairing — select Pair / forget"));
         String messages = PhoneBridgeService.messages();
-        if (messages.isEmpty()) messages = "Provision a fresh key on both devices via WSL before starting.";
+        if (messages.isEmpty()) messages = "Music display uses saved pairing. ADB provisioning is only for the separate diagnostic.";
         if (!messages.contentEquals(output.getText())) output.setText(messages);
     }
 
     private void start(boolean musicMode) {
         if (PhoneBridgeService.running) return;
+        if (musicMode && !PairingStore.exists(this)) { pairing.open(false); return; }
         for (String permission : BLE_PERMISSIONS) {
             if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(BLE_PERMISSIONS, 1);
@@ -129,6 +141,7 @@ public final class PhoneProbeActivity extends Activity {
 
     @Override protected void onPause() {
         handler.removeCallbacks(update);
+        if (pairing != null) pairing.close();
         super.onPause();
     }
 }
