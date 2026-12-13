@@ -28,7 +28,7 @@ public class ArtworkWireTest {
             sender.close();receiver.close();
         }
         try { ArtworkWire.blockLength(1,1); throw new AssertionError("range"); } catch (IllegalArgumentException ok) {}
-        try { ArtworkWire.blockLength(32769,0); throw new AssertionError("size"); } catch (IllegalArgumentException ok) {}
+        try { ArtworkWire.blockLength(ArtworkWire.MAX_IMAGE+1,0); throw new AssertionError("size"); } catch (IllegalArgumentException ok) {}
         System.out.println("ArtworkWireTest PASS");
     }
 }

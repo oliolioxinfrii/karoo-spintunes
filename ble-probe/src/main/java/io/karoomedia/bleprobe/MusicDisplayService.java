@@ -11,6 +11,7 @@ import android.graphics.BitmapFactory;
 import android.os.*;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.LruCache;
 import io.karoomedia.protocol.*;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -34,12 +35,18 @@ public final class MusicDisplayService extends Service {
     private byte[] key,phoneNonce,karooNonce;
     private MediaChannel channel;
     private MediaChannel.FrameReader frame;
+    private boolean writeAck;
+    private byte[] completedRecord;
     private String stage="";
     private int chunk=20, snapshots, requestedBlock=-1;
     private String imageId="";
-    private int imageBytes;
+    private int imageBytes, previewBytes;
+    private String previewId="";
     private ByteArrayOutputStream image;
     private Bitmap decoded;
+    private final LruCache<String,Bitmap> covers=new LruCache<String,Bitmap>(8*1024*1024){
+        @Override protected int sizeOf(String id,Bitmap b){return b.getAllocationByteCount();}
+    };
     private long imageStarted;
     private final Runnable refresh=()->send(new byte[]{ArtworkWire.REFRESH},-1);
     private final Runnable timeout=()->finish("FAIL: "+stage+" timed out");
@@ -118,7 +125,7 @@ public final class MusicDisplayService extends Service {
             if(status!=BluetoothGatt.GATT_SUCCESS){finish("FAIL: discovery status="+status);return;}
             BluetoothGattService s=g.getService(ProbeAuth.SERVICE);
             auth=s==null?null:s.getCharacteristic(ProbeAuth.AUTH);data=s==null?null:s.getCharacteristic(ArtworkWire.DATA);
-            if(auth==null||data==null){finish("FAIL: companion V2 missing; install both new APKs");return;}
+            if(auth==null||data==null){finish("FAIL: companion V3 missing; install both new APKs");return;}
             read(auth,"phone nonce");
         });}
         @Override public void onMtuChanged(BluetoothGatt g,int mtu,int status){h.post(()->{
@@ -127,8 +134,40 @@ public final class MusicDisplayService extends Service {
             if(status==BluetoothGatt.GATT_SUCCESS)chunk=ArtworkWire.chunk(mtu);
             else {finish("FAIL: MTU negotiation status="+status);return;}
             report("Negotiated ATT MTU="+mtu+" chunk="+chunk);
-            stage="ready";send(new byte[]{ArtworkWire.REFRESH},-1);
+            try{
+                BluetoothGattDescriptor cccd=data.getDescriptor(ArtworkWire.CCCD);
+                if(cccd==null||!g.setCharacteristicNotification(data,true)
+                        ||!cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                        ||!g.writeDescriptor(cccd)){
+                    finish("FAIL: notification subscription rejected");return;
+                }
+                arm("subscribe",15000);
+            }catch(RuntimeException e){finish("FAIL: subscribe "+e.getClass().getSimpleName());}
         });}
+        @Override public void onDescriptorWrite(BluetoothGatt g,BluetoothGattDescriptor descriptor,int status){
+            h.post(()->{
+                if(g!=gatt)return;
+                if(!"subscribe".equals(stage)||status!=BluetoothGatt.GATT_SUCCESS
+                        ||!ArtworkWire.CCCD.equals(descriptor.getUuid())
+                        ||!ArtworkWire.DATA.equals(descriptor.getCharacteristic().getUuid())){
+                    finish("FAIL: notification subscription status="+status);return;
+                }
+                report("PASS: notification subscription");
+                stage="ready";send(new byte[]{ArtworkWire.REFRESH},-1);
+            });
+        }
+        @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic characteristic){
+            byte[] raw=characteristic.getValue(); final byte[] value=raw==null?new byte[0]:raw.clone();
+            h.post(()->{
+                if(g!=gatt)return;
+                try{
+                    if(!ArtworkWire.DATA.equals(characteristic.getUuid())||!"data response".equals(stage)
+                            ||frame==null||completedRecord!=null)throw new IllegalStateException("unexpected notification");
+                    completedRecord=frame.add(value);
+                    completeResponse();
+                }catch(Exception e){finish("FAIL: notification response "+e.getClass().getSimpleName());}
+            });
+        }
         @Override public void onCharacteristicRead(BluetoothGatt g,BluetoothGattCharacteristic c,int status){
             byte[] v=c.getValue();final byte[] value=v==null?new byte[0]:v.clone();
             h.post(()->{
@@ -142,12 +181,6 @@ public final class MusicDisplayService extends Service {
                             if(!MessageDigest.isEqual(value,ProbeAuth.proof(key,phoneNonce,karooNonce,true)))throw new SecurityException("phone proof mismatch");
                             report("PASS: phone proof verified");write(auth,ProbeAuth.proof(key,phoneNonce,karooNonce,false),"Karoo proof");
                         }else throw new IllegalStateException("unexpected auth read");
-                    }else if(ArtworkWire.DATA.equals(c.getUuid())&&"data read".equals(stage)){
-                        byte[] sealed=frame.add(value);
-                        if(sealed==null){read(data,"data read");return;}
-                        h.removeCallbacks(timeout);stage="ready";frame=null;
-                        byte[] plain=channel.open(sealed);
-                        if(requestedBlock<0)handleSnapshot(plain);else handleBlock(plain);
                     }else throw new IllegalStateException("unexpected read");
                 }catch(Exception e){finish("FAIL: "+stage+" "+e.getClass().getSimpleName());}
             });
@@ -163,8 +196,10 @@ public final class MusicDisplayService extends Service {
                     report("PASS: mutually authenticated encrypted session");
                     if(g.requestMtu(247))arm("mtu",15000);
                     else finish("FAIL: MTU request rejected; no unverified fallback");
-                }else if(ArtworkWire.DATA.equals(c.getUuid())&&"data write".equals(stage)){
-                    frame=new MediaChannel.FrameReader(chunk);read(data,"data read");
+                }else if(ArtworkWire.DATA.equals(c.getUuid())&&"data response".equals(stage)){
+                    if(writeAck)throw new IllegalStateException("duplicate write callback");
+                    writeAck=true;
+                    completeResponse();
                 }else throw new IllegalStateException("unexpected write");
             }catch(Exception e){finish("FAIL: "+stage+" "+e.getClass().getSimpleName());}
         });}
@@ -181,23 +216,70 @@ public final class MusicDisplayService extends Service {
     private void send(byte[] request,int block){
         if(!running||!"ready".equals(stage)||channel==null)return;
         h.removeCallbacks(refresh);requestedBlock=block;
-        try{write(data,channel.seal(request),"data write");}catch(Exception e){finish("FAIL: encryption "+e.getClass().getSimpleName());}
+        try{
+            frame=new MediaChannel.FrameReader(chunk);writeAck=false;completedRecord=null;
+            write(data,channel.seal(request),"data response");
+        }catch(Exception e){finish("FAIL: encryption "+e.getClass().getSimpleName());}
+    }
+    // The first notification can arrive before the write acknowledgement.
+    // Complete only once both the write and authenticated record are available.
+    private void completeResponse()throws Exception{
+        if(!writeAck||completedRecord==null)return;
+        byte[] plain=channel.open(completedRecord);
+        completedRecord=null;frame=null;writeAck=false;
+        h.removeCallbacks(timeout);stage="ready";
+        if(requestedBlock==-1)handleSnapshot(plain);
+        else if(requestedBlock==-2)handlePreview(plain);
+        else handleBlock(plain);
     }
     private void handleSnapshot(byte[] plain)throws Exception{
         JSONObject j=new JSONObject(new String(plain,StandardCharsets.UTF_8));
         String id=j.getString("artId");int bytes=j.getInt("artBytes");
-        if(bytes<0||bytes>ArtworkWire.MAX_IMAGE||(bytes==0?!id.isEmpty():!ArtworkWire.validId(id)))
+        String thumbId=j.getString("previewId");int thumbBytes=j.getInt("previewBytes");
+        if(bytes<0||bytes>ArtworkWire.MAX_IMAGE||(bytes==0?!id.isEmpty():!ArtworkWire.validId(id))
+                ||thumbBytes<0||thumbBytes>ArtworkWire.PREVIEW_MAX
+                ||(thumbBytes==0?!thumbId.isEmpty():!ArtworkWire.validId(thumbId))
+                ||(thumbBytes>0&&(bytes==0||thumbBytes>=bytes)))
             throw new IllegalArgumentException("art descriptor");
         if(!imageId.equals(id)||imageBytes!=bytes){
             imageId=id;imageBytes=bytes;decoded=null;image=null;
-            if(bytes>0){image=new ByteArrayOutputStream(bytes);imageStarted=SystemClock.elapsedRealtime();report("New artwork bytes="+bytes);}
+            if(bytes>0){
+                decoded=covers.get(id);
+                if(decoded!=null)report("PASS: artwork cache hit "+decoded.getWidth()+"x"+decoded.getHeight());
+                else{
+                    image=new ByteArrayOutputStream(bytes);
+                    imageStarted=SystemClock.elapsedRealtime();report("New artwork bytes="+bytes+" previewBytes="+thumbBytes);
+                }
+            }
         }
+        previewBytes=thumbBytes;previewId=thumbId;
         DisplayState.current=DisplayState.parse(j,decoded);
         if(++snapshots==1||snapshots%10==0)report("PASS: decrypted snapshots="+snapshots);
         if(image!=null){
-            int block=image.size()/ArtworkWire.BLOCK;
-            send(ArtworkWire.request(block),block);
+            if(decoded==null&&previewBytes>0)send(new byte[]{ArtworkWire.PREVIEW},-2);
+            else {
+                int block=image.size()/ArtworkWire.BLOCK;
+                send(ArtworkWire.request(block),block);
+            }
         }else h.postDelayed(refresh,2000);
+    }
+    private static Bitmap decode(byte[] jpeg,int max)throws Exception{
+        BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+        BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
+        if(bounds.outWidth<1||bounds.outHeight<1||bounds.outWidth>max||bounds.outHeight>max
+                ||!"image/jpeg".equals(bounds.outMimeType))throw new IllegalArgumentException("art dimensions or format");
+        Bitmap bitmap=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length);
+        if(bitmap==null)throw new IllegalArgumentException("art decode");
+        return bitmap;
+    }
+    private void handlePreview(byte[] plain)throws Exception{
+        if(image==null||decoded!=null||plain.length!=previewBytes||!previewId.equals(ArtworkWire.id(plain)))
+            throw new SecurityException("preview mismatch");
+        decoded=decode(plain,ArtworkWire.PREVIEW_DIMENSION);
+        DisplayState.current=DisplayState.current.withArt(decoded);
+        report("PASS: artwork preview "+decoded.getWidth()+"x"+decoded.getHeight()+" bytes="+previewBytes
+                +" ms="+(SystemClock.elapsedRealtime()-imageStarted));
+        h.post(refresh);
     }
     private void handleBlock(byte[] plain)throws Exception{
         if(image==null||image.size()!=requestedBlock*ArtworkWire.BLOCK
@@ -206,12 +288,8 @@ public final class MusicDisplayService extends Service {
         if(image.size()==imageBytes){
             byte[] jpg=image.toByteArray();
             if(!imageId.equals(ArtworkWire.id(jpg)))throw new SecurityException("art digest");
-            BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
-            BitmapFactory.decodeByteArray(jpg,0,jpg.length,bounds);
-            if(bounds.outWidth<1||bounds.outHeight<1||bounds.outWidth>ArtworkWire.MAX_DIMENSION||bounds.outHeight>ArtworkWire.MAX_DIMENSION)
-                throw new IllegalArgumentException("art dimensions");
-            decoded=BitmapFactory.decodeByteArray(jpg,0,jpg.length);
-            if(decoded==null)throw new IllegalArgumentException("art decode");
+            decoded=decode(jpg,ArtworkWire.MAX_DIMENSION);
+            covers.put(imageId,decoded);
             image=null;
             DisplayState.current=DisplayState.current.withArt(decoded);
             report("PASS: artwork decoded "+decoded.getWidth()+"x"+decoded.getHeight()+" bytes="+imageBytes
@@ -225,7 +303,8 @@ public final class MusicDisplayService extends Service {
         if(old!=null)try{old.close();}catch(RuntimeException e){Log.w(TAG,"GATT close failed");}
         if(channel!=null)channel.close();channel=null;
         if(key!=null)Arrays.fill(key,(byte)0);key=phoneNonce=karooNonce=null;
-        auth=data=null;frame=null;image=null;decoded=null;imageId="";imageBytes=0;chunk=20;snapshots=0;stage="";
+        auth=data=null;frame=null;completedRecord=null;writeAck=false;image=null;decoded=null;
+        imageId=previewId="";imageBytes=previewBytes=0;chunk=20;snapshots=0;stage="";covers.evictAll();
         if(lease!=null){lease.release();lease=null;}
         running=false;DisplayState.current=DisplayState.empty("Phone disconnected");
     }

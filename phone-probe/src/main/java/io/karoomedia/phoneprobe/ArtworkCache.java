@@ -8,11 +8,11 @@ import io.karoomedia.protocol.ArtworkWire;
 import java.io.ByteArrayOutputStream;
 import org.json.JSONObject;
 
-/** One in-memory encoded image for the current snapshot; no network/URI access. */
+/** Current cover and thumbnail held only in RAM. No network/URI access. */
 final class ArtworkCache {
     private Bitmap previous;
-    private byte[] bytes;
-    private String id = "", status = "absent";
+    private byte[] bytes, thumbnail;
+    private String id = "", previewId = "", status = "absent";
     void update(MediaMetadata metadata) {
         Bitmap source = null;
         try {
@@ -27,40 +27,66 @@ final class ArtworkCache {
             if (source.getConfig() == Bitmap.Config.HARDWARE)
                 source = source.copy(Bitmap.Config.ARGB_8888, false);
             if (source == null) throw new IllegalStateException("bitmap copy");
-            // Exact pixel equality, not sampled hash equality. Keep only a bounded image.
             Bitmap canonical = scale(source, ArtworkWire.MAX_DIMENSION);
             if (canonical.getConfig() != Bitmap.Config.ARGB_8888)
                 canonical = canonical.copy(Bitmap.Config.ARGB_8888, false);
             if (canonical == null) throw new IllegalStateException("bitmap conversion");
             if (previous != null && canonical.sameAs(previous)) return;
             clear();
+            previous = canonical.copy(Bitmap.Config.ARGB_8888, false);
             long start = SystemClock.elapsedRealtime();
-            for (int dimension : new int[]{480, 360, 240, 160}) {
-                Bitmap scaled = scale(canonical, dimension);
-                for (int quality : new int[]{78, 60, 42}) {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, out))
-                        throw new IllegalStateException("JPEG encoding");
-                    if (out.size() <= ArtworkWire.MAX_IMAGE) {
-                        bytes = out.toByteArray();
-                        id = ArtworkWire.id(bytes);
-                        status = "ready";
-                        previous = canonical.copy(Bitmap.Config.ARGB_8888, false);
-                        Log.i("KarooArtworkProbe", "Encoded JPEG " + scaled.getWidth() + "x" + scaled.getHeight()
-                                + " bytes=" + bytes.length + " quality=" + quality
-                                + " ms=" + (SystemClock.elapsedRealtime() - start));
-                        return;
+            int qualityUsed = 0;
+            // Prefer the previous 32 KiB budget, but do not reduce dimensions.
+            for (int quality : new int[]{78, 60, 42}) {
+                byte[] candidate = jpeg(canonical, quality);
+                if (candidate.length <= ArtworkWire.TARGET_IMAGE) {
+                    bytes = candidate; qualityUsed = quality; break;
+                }
+                if (quality == 42 && candidate.length <= ArtworkWire.MAX_IMAGE) {
+                    bytes = candidate; qualityUsed = quality; break;
+                }
+            }
+            if (bytes == null) {
+                for (int quality : new int[]{30, 20, 10}) {
+                    byte[] candidate = jpeg(canonical, quality);
+                    if (candidate.length <= ArtworkWire.MAX_IMAGE) {
+                        bytes = candidate; qualityUsed = quality; break;
                     }
                 }
             }
-            status = "encode_failed";
-            previous = canonical.copy(Bitmap.Config.ARGB_8888, false);
-            Log.w("KarooArtworkProbe", "Artwork exceeded bounded JPEG budget");
+            if (bytes == null) {
+                status = "encode_failed";
+                Log.w("KarooArtworkProbe", "Artwork exceeded JPEG budget at original target dimensions");
+                return;
+            }
+            id = ArtworkWire.id(bytes);
+            status = "ready";
+            Bitmap small = scale(canonical, ArtworkWire.PREVIEW_DIMENSION);
+            for (int q : new int[]{70, 50, 30, 10}) {
+                byte[] candidate = jpeg(small, q);
+                if (candidate.length <= ArtworkWire.PREVIEW_MAX) {
+                    // No extra transfer when full image is already equally small.
+                    if (candidate.length < bytes.length && small != canonical) {
+                        thumbnail = candidate;
+                        previewId = ArtworkWire.id(thumbnail);
+                    }
+                    break;
+                }
+            }
+            Log.i("KarooArtworkProbe", "Encoded JPEG " + canonical.getWidth() + "x" + canonical.getHeight()
+                    + " bytes=" + bytes.length + " quality=" + qualityUsed + " previewBytes="
+                    + (thumbnail == null ? 0 : thumbnail.length) + " ms=" + (SystemClock.elapsedRealtime() - start));
         } catch (Exception e) {
             clear();
             status = "encode_failed";
             Log.w("KarooArtworkProbe", "Artwork encode failed: " + e.getClass().getSimpleName());
         }
+    }
+    private static byte[] jpeg(Bitmap b,int quality) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        if (!b.compress(Bitmap.CompressFormat.JPEG, quality, out))
+            throw new IllegalStateException("JPEG encoding");
+        return out.toByteArray();
     }
     private static Bitmap scale(Bitmap b, int max) {
         int edge = Math.max(b.getWidth(), b.getHeight());
@@ -72,10 +98,16 @@ final class ArtworkCache {
         snapshot.put("artId", id);
         snapshot.put("artBytes", bytes == null ? 0 : bytes.length);
         snapshot.put("artStatus", status);
+        snapshot.put("previewId", previewId);
+        snapshot.put("previewBytes", thumbnail == null ? 0 : thumbnail.length);
+    }
+    byte[] preview() {
+        if (thumbnail == null) throw new IllegalStateException("preview absent");
+        return thumbnail;
     }
     byte[] block(int index) {
         if (bytes == null) throw new IllegalStateException("artwork absent");
         return ArtworkWire.block(bytes, index);
     }
-    void clear() { previous = null; bytes = null; id = ""; status = "absent"; }
+    void clear() { previous = null; bytes = thumbnail = null; id = previewId = ""; status = "absent"; }
 }

@@ -93,7 +93,7 @@ public final class PhoneProbeActivity extends Activity {
         music.setEnabled(!running);
         diagnostic.setEnabled(!running);
         stop.setEnabled(running);
-        status.setText("Karoo Phone Probe v0.8 — " + (running ? "Service running" : "Service stopped"));
+        status.setText("Karoo Phone Probe v0.9 — " + (running ? "Service running" : "Service stopped"));
         String messages = PhoneBridgeService.messages();
         if (messages.isEmpty()) messages = "Provision a fresh key on both devices via WSL before starting.";
         if (!messages.contentEquals(output.getText())) output.setText(messages);
