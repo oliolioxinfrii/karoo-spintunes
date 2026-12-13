@@ -1,7 +1,6 @@
 package io.karoomedia.phoneprobe;
 
 import android.app.PendingIntent;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
@@ -13,10 +12,9 @@ import android.service.quicksettings.TileService;
 public final class RideTileService extends TileService {
     private static RideTileService listening;
     static void refresh(Context c){
-        // Update immediately when SystemUI has a listening tile, otherwise request a bind.
-        if(listening!=null){listening.update();return;}
-        try{requestListeningState(c,new ComponentName(c,RideTileService.class));}
-        catch(RuntimeException e){android.util.Log.w("KarooPhoneProbe","Tile refresh: "+e.getClass().getSimpleName());}
+        // In non-active mode SystemUI binds on opening Quick Settings, so every
+        // visit gets a fresh state even after process death. Update live when bound.
+        if(listening!=null)listening.update();
     }
     @Override public void onStartListening(){super.onStartListening();listening=this;update();}
     @Override public void onStopListening(){if(listening==this)listening=null;super.onStopListening();}
@@ -45,9 +43,11 @@ public final class RideTileService extends TileService {
     private void startRide(){
         if(PhoneAvailability.busy()){update();return;}
         if(PhoneAvailability.start(this)){update();return;}
-        // Show setup or the actual start error instead of leaving a false active tile.
-        Intent i=new Intent(this,PhoneProbeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra("tile_start_error",true);
+        // Some Android builds restrict direct foreground-service startup from tiles.
+        // Retry from a visible, non-exported activity only when setup is complete.
+        Class<?> target=PhoneAvailability.prerequisite(this)==null
+                ?RideStartActivity.class:PhoneProbeActivity.class;
+        Intent i=new Intent(this,target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if(Build.VERSION.SDK_INT>=34){
             startActivityAndCollapse(PendingIntent.getActivity(this,42,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
         }else startActivityAndCollapse(i);

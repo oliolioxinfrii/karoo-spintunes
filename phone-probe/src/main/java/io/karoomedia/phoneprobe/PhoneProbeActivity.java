@@ -100,7 +100,15 @@ public final class PhoneProbeActivity extends Activity {
             catch(RuntimeException e){Toast.makeText(this,"Diagnostic start failed",Toast.LENGTH_LONG).show();}
         });
         output=label(advanced,"",12);
-        root.requestApplyInsets();refresh();
+        root.requestApplyInsets();
+        // Reassert after attaching the decor; the light background extends under both bars.
+        root.post(()->{
+            WindowInsetsController controller=getWindow().getInsetsController();
+            if(controller!=null)controller.setSystemBarsAppearance(
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        });
+        refresh();
     }
     private Spinner spinner(LinearLayout parent,int[] options,int selected,String suffix,boolean idle){
         Spinner s=new Spinner(this);String[] labels=new String[options.length];int index=0;

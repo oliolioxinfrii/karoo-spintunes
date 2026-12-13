@@ -17,8 +17,6 @@
             android:icon="@drawable/ic_tile_off" android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
-            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
-            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
         <service android:name=".PhoneBridgeService" android:exported="false"
             android:foregroundServiceType="connectedDevice" android:stopWithTask="false" />
@@ -29,6 +27,8 @@
             </intent-filter>
         </service>
         <activity android:name=".PairingScanActivity" android:exported="false" />
+        <activity android:name=".RideStartActivity" android:exported="false"
+            android:excludeFromRecents="true" />
         <activity android:name=".PhoneProbeActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

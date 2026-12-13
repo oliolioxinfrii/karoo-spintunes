@@ -150,7 +150,7 @@ public final class PhoneBridgeService extends Service {
         music = intent.getBooleanExtra(MUSIC, false);
         if(music&&!PhoneAvailability.acceptStart(intent)){
             // A canceled or stale start must never leave advertising running.
-            stopSelf();PhoneAvailability.serviceEnded(this);return START_NOT_STICKY;
+            stopSelfResult(startId);RideTileService.refresh(this);return START_NOT_STICKY;
         }
         lines.clear();
         running = true;active=this;connected=false;

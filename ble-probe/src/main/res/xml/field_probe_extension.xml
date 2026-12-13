@@ -2,5 +2,5 @@
 <ExtensionInfo displayName="Karoo Music Display" icon="@drawable/ic_karoo_music"
     id="karoo-display-probe" scansDevices="false">
     <DataType description="Read-only now playing artwork and track information"
-        displayName="Music display" graphical="true" icon="@drawable/field_probe_icon" typeId="music" />
+        displayName="Music display" graphical="true" icon="@drawable/ic_karoo_music" typeId="music" />
 </ExtensionInfo>
