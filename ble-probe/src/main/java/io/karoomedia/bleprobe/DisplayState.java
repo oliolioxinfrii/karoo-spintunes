@@ -7,7 +7,15 @@ import org.json.JSONObject;
 
 /** Immutable received state; local monotonic-clock interpolation between snapshots. */
 final class DisplayState {
-    static volatile DisplayState current = empty("Phone disconnected");
+    static volatile DisplayState current = empty("Tap to connect");
+    // Publication and observation are main-thread only; no idle polling.
+    private static final java.util.Set<Runnable> observers=new java.util.HashSet<>();
+    static void observe(Runnable listener){observers.add(listener);}
+    static void unobserve(Runnable listener){observers.remove(listener);}
+    static void publish(DisplayState state){
+        current=state;
+        for(Runnable listener:new java.util.ArrayList<>(observers))listener.run();
+    }
     final String title, artist, album, state, artId, artStatus;
     final long position, duration, received;
     final double speed;
@@ -44,8 +52,9 @@ final class DisplayState {
         if(title.contains("Pair")||title.contains("pairing"))return "Pair phone in Karoo Music";
         if(title.contains("Location")||title.contains("permission"))return "Check connection permissions";
         if(title.startsWith("FAIL:"))return "Check Karoo Music settings";
-        if(title.contains("Connecting"))return "Connecting to phone";
-        return "Start Karoo Music on phone";
+        if(title.equals("Tap to connect"))return title;
+        if(title.contains("Connecting")||title.contains("unavailable"))return "Searching for phone";
+        return "Tap to connect";
     }
     boolean stale(){return !"preview".equals(artStatus)&&received>0&&SystemClock.elapsedRealtime()-received>ArtworkWire.STALE_MS;}
     boolean moving(){return "Playing".equals(state)&&!"preview".equals(artStatus)&&!stale()&&speed!=0&&position>=0;}

@@ -70,6 +70,7 @@ public final class PhoneBridgeService extends Service {
     static long deadline;
     static String status="Inactive";
     private static PhoneBridgeService active;
+    static void stopNowForPairing(){if(active!=null)active.finishTest("Stopped for pairing deletion");}
     private RideWindow window;
     private final Handler timer=new Handler(Looper.getMainLooper());
     private final Runnable expire=this::checkDeadline;

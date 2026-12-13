@@ -68,6 +68,10 @@ final class PhoneAvailability {
             android.util.Log.w("KarooPhoneProbe",error);RideTileService.refresh(c);return false;
         }
     }
+    static void stopForPairing(Context c){
+        // Cancel pending starts, then synchronously release the authenticated transport.
+        stop(c);PhoneBridgeService.stopNowForPairing();
+    }
     static void stop(Context c){
         ++sequence;pending=false;error="";
         stopping=PhoneBridgeService.running;

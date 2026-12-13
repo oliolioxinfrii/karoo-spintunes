@@ -72,7 +72,10 @@ public final class PhoneProbeActivity extends Activity {
         label(settings,"Connection settings",18);
         pairing=new PairingUi(this,PhoneAvailability::busy,
                 ()->startActivity(new Intent(this,PairingScanActivity.class)));
-        pair=button(settings,"Manage pairing",()->pairing.open(false));
+        pair=button(settings,"Pair with Karoo",()->{
+            if(PairingStore.exists(this))pairing.delete(()->PhoneAvailability.stopForPairing(this));
+            else pairing.open(false);
+        });
         access=button(settings,"Grant media access",()->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         nearby=button(settings,"Grant Nearby devices access",()->requestPermissions(BLE_PERMISSIONS,1));
         notifications=button(settings,"Allow ride notification",()->{
@@ -148,7 +151,7 @@ public final class PhoneProbeActivity extends Activity {
                 connected?"Connected":running?"Searching for Karoo…":"Inactive";
         status.setText(state);status.setTextColor(connected?MusicUi.TEAL:MusicUi.INK);
         searching.setVisibility(busy&&!connected&&!PhoneAvailability.stopping()?View.VISIBLE:View.GONE);
-        pair.setText(saved?"Manage pairing · Paired":"Pair with Karoo");
+        pair.setText(saved?"Delete pairing":"Pair with Karoo");
         long ms=Math.max(0,PhoneBridgeService.deadline-SystemClock.elapsedRealtime());
         if(running&&PhoneBridgeService.deadline>0){
             long seconds=(ms+999)/1000;
@@ -161,7 +164,7 @@ public final class PhoneProbeActivity extends Activity {
         if(!buttonStyled||busy!=lastBusy||connected!=lastConnected){
             MusicUi.button(ride,true,busy?MusicUi.STOP:MusicUi.TEAL);buttonStyled=true;lastBusy=busy;lastConnected=connected;
         }
-        pair.setEnabled(!busy);timeout.setEnabled(!busy);limit.setEnabled(!busy);diagnostic.setEnabled(!busy);
+        pair.setEnabled(saved||!busy);timeout.setEnabled(!busy);limit.setEnabled(!busy);diagnostic.setEnabled(!busy);
         access.setVisibility(getSystemService(NotificationManager.class).isNotificationListenerAccessGranted(MediaAccess.component(this))?View.GONE:View.VISIBLE);
         nearby.setVisibility(checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)==PackageManager.PERMISSION_GRANTED&&
                 checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)==PackageManager.PERMISSION_GRANTED?View.GONE:View.VISIBLE);

@@ -9,71 +9,49 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import io.karoomedia.protocol.PairingStore;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Same-process live-view demand. All mutable counters are main-thread only. */
+/** Explicit, process-local ride activation. A live field or preview never starts BLE. */
 final class MusicDemand {
-    private static final String TAG="KarooMusicDisplay", PREF="auto_connect";
-    private static final Handler h=new Handler(Looper.getMainLooper());
-    private static int views;
-    private static boolean manual;
-    private static Context app;
-    private static final Runnable idle=()->{
-        if(views==0&&!manual&&app!=null){
-            Log.i(TAG,"No live music fields; stopping after grace period");
-            app.stopService(new Intent(app,MusicDisplayService.class));
-        }
-    };
+    private static final Handler main=new Handler(Looper.getMainLooper());
+    private static boolean requested;
+    private static int sequence;
     private MusicDemand(){}
-    static boolean enabled(Context c){return c.getSharedPreferences("music_display",Context.MODE_PRIVATE).getBoolean(PREF,true);}
-    private static void set(Context c,boolean on){c.getSharedPreferences("music_display",Context.MODE_PRIVATE).edit().putBoolean(PREF,on).apply();}
-    static void enable(Context c){app=c.getApplicationContext();set(c,true);if(views>0)ensure();}
-    static void disable(Context c){
-        app=c.getApplicationContext();set(c,false);manual=false;h.removeCallbacks(idle);
-        app.stopService(new Intent(app,MusicDisplayService.class));
-        Log.i(TAG,"Automatic ride-field connection disabled");
+    static boolean busy(){return requested||MusicDisplayService.running;}
+    static String prerequisite(Context c){
+        if(!PairingStore.exists(c))return "Pair phone first";
+        if(c.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED
+                ||Settings.Secure.getInt(c.getContentResolver(),Settings.Secure.LOCATION_MODE,0)==0)
+            return "Location permission/services required";
+        return null;
     }
-    static void manualStart(Context c){app=c.getApplicationContext();manual=true;h.removeCallbacks(idle);ensure();}
-    static void endManual(){
-        manual=false;
-        if(views==0){h.removeCallbacks(idle);h.postDelayed(idle,30000);}
-    }
-    private static void ensure(){
-        if(app==null||MusicDisplayService.running)return;
-        if(!PairingStore.exists(app)){DisplayState.current=DisplayState.empty("Pair phone first");return;}
-        if(app.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED
-                ||Settings.Secure.getInt(app.getContentResolver(),Settings.Secure.LOCATION_MODE,0)==0){
-            DisplayState.current=DisplayState.empty("Location permission required");return;
-        }
+    static boolean start(Context c){
+        if(busy())return true;
+        String missing=prerequisite(c);
+        if(missing!=null){DisplayState.publish(DisplayState.empty(missing));return false;}
+        Context app=c.getApplicationContext();
+        requested=true;final int request=++sequence;
+        DisplayState.publish(DisplayState.empty("Connecting to phone"));
         try{
-            Log.i(TAG,"Starting connection; live fields="+views+" manual="+manual);
-            app.startForegroundService(new Intent(app,MusicDisplayService.class).setAction(MusicDisplayService.START));
+            app.startForegroundService(new Intent(app,MusicDisplayService.class)
+                    .setAction(MusicDisplayService.START).putExtra("request",request));
+            main.postDelayed(()->{
+                if(requested&&sequence==request&&!MusicDisplayService.running){
+                    stop(app);DisplayState.publish(DisplayState.empty("FAIL: connection service did not start"));
+                }
+            },8000);
+            return true;
         }catch(RuntimeException e){
-            Log.w(TAG,"Automatic connection start failed: "+e.getClass().getSimpleName());
-            DisplayState.current=DisplayState.empty("Open music display settings");
+            requested=false;Log.w("KarooMusicDisplay","Connection start rejected",e);
+            DisplayState.publish(DisplayState.empty("FAIL: connection start rejected"));return false;
         }
     }
-    static final class ViewHandle{
-        private final Context context;
-        private final AtomicBoolean closed=new AtomicBoolean();
-        private boolean counted;
-        ViewHandle(Context c){context=c.getApplicationContext();}
-        void open(){
-            h.post(()->{
-                if(closed.get()||counted)return;
-                app=context;counted=true;views++;h.removeCallbacks(idle);
-                Log.i(TAG,"Live music fields="+views);
-                if(enabled(app))ensure();
-            });
-        }
-        void close(){
-            if(!closed.compareAndSet(false,true))return;
-            h.post(()->{
-                if(!counted)return;
-                counted=false;views--;
-                Log.i(TAG,"Live music fields="+views);
-                if(views==0&&!manual){h.removeCallbacks(idle);h.postDelayed(idle,30000);}
-            });
-        }
+    static boolean accept(Intent i){return requested&&i.getIntExtra("request",0)==sequence;}
+    static void ended(){requested=false;}
+    static void stop(Context c){
+        requested=false;++sequence;
+        // Release the active transport synchronously, before deleting a saved key.
+        MusicDisplayService.stopNow();
+        c.stopService(new Intent(c,MusicDisplayService.class));
+        DisplayState.publish(DisplayState.empty("Tap to connect"));
     }
 }

@@ -15,6 +15,7 @@
             <meta-data android:name="io.hammerhead.karooext.EXTENSION_INFO"
                 android:resource="@xml/field_probe_extension" />
         </service>
+        <receiver android:name=".MusicFieldAction" android:exported="false" />
         <service android:name=".MusicDisplayService" android:exported="false" android:stopWithTask="false" />
         <activity android:name=".MusicDisplayActivity" android:exported="true">
             <intent-filter>

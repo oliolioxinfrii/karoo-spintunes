@@ -58,16 +58,10 @@ public final class PairingUi {
     public void open(boolean karoo) {
         if(!idle())return;
         if(PairingStore.exists(activity)){
-            AlertDialog.Builder b=new AlertDialog.Builder(activity)
-                    .setTitle("Saved pairing credential")
-                    .setMessage("The devices verify the credential when connecting. Stop both music sessions before replacing it.")
-                    .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Forget pairing",(d,w)->confirmForget());
-            if(karoo)b.setNeutralButton("Show QR code",(d,w)->showCode(false));
-            show(b.create());
+            if(karoo)showSavedCode();else delete(()->{});
         }else if(karoo){
             show(new AlertDialog.Builder(activity).setTitle("Pair a phone")
-                    .setMessage("Generate a private pairing QR code. Scan it from the Pixel companion app; do not share it with anyone else.")
+                    .setMessage("Generate a private pairing QR code. Scan it from the Karoo Music app on your phone; do not share it with anyone else.")
                     .setNegativeButton("Cancel",null)
                     .setPositiveButton("Generate QR code",(d,w)->showCode(true)).create());
         }else if(scanQr!=null){
@@ -101,10 +95,10 @@ public final class PairingUi {
             ImageView qr=new ImageView(activity);qr.setImageBitmap(bitmap);qr.setScaleType(ImageView.ScaleType.CENTER);
             qr.setContentDescription("Private pairing QR code");qr.setSaveEnabled(false);
             panel.addView(qr,new LinearLayout.LayoutParams(edge,edge));
-            TextView help=new TextView(activity);help.setText("On Pixel: Pair / forget → Scan QR code. Keep this QR code private.");
+            TextView help=new TextView(activity);help.setText("On your phone: Pair with Karoo → Scan QR code. Keep this QR code private.");
             help.setGravity(Gravity.CENTER);int padding=Math.round(12*activity.getResources().getDisplayMetrics().density);
             help.setPadding(padding,padding,padding,padding);panel.addView(help);
-            AlertDialog next=new AlertDialog.Builder(activity).setTitle("Scan with your Pixel")
+            AlertDialog next=new AlertDialog.Builder(activity).setTitle("Scan with your phone")
                     .setView(panel).setPositiveButton("Done",null)
                     .setNeutralButton("Manual code",(d,w)->showManualCode()).create();
             next.setOnDismissListener(d->{qr.setImageDrawable(null);bitmap.recycle();});
@@ -148,13 +142,16 @@ public final class PairingUi {
             finally{if(key!=null)Arrays.fill(key,(byte)0);}
         });
     }
-    private void confirmForget(){
-        show(new AlertDialog.Builder(activity).setTitle("Forget pairing?")
-                .setMessage("Removes the credential on this device only. Forget it on the other device before pairing again. Hammerhead Bluetooth pairings are unaffected.")
-                .setNegativeButton("Cancel",null).setPositiveButton("Forget",(d,w)->{
-                    if(!idle())return;
-                    try{PairingStore.forget(activity);notice("Pairing forgotten");}
-                    catch(Exception e){failure(e);}
+    public void showSavedCode(){if(PairingStore.exists(activity))showCode(false);}
+    public void delete(Runnable stopConnection){
+        show(new AlertDialog.Builder(activity).setTitle("Delete pairing?")
+                .setMessage("Are you sure? This stops the music connection and deletes the saved credential on this device. You will need to pair again. Hammerhead Bluetooth pairings are unaffected.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{
+                    try{
+                        stopConnection.run();
+                        if(!idle())return;
+                        PairingStore.forget(activity);notice("Pairing deleted");
+                    }catch(Exception e){failure(e);}
                 }).create());
     }
 }

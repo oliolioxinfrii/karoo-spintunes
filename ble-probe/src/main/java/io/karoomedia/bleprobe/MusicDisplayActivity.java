@@ -15,13 +15,13 @@ import io.karoomedia.protocol.MusicUi;
 public final class MusicDisplayActivity extends Activity {
     private final Handler h=new Handler(Looper.getMainLooper());
     private TextView status,details;
-    private Button pair,connect;
-    private Switch theme,automatic;
+    private Button pair,connect,qr;
+    private Switch theme;
     private Spinner size;
     private ImageView preview;
     private LinearLayout advanced;
     private PairingUi pairing;
-    private boolean updatingSwitch,manual;
+    private boolean connectAfterPermission;
     private DisplayState last;
     private int lastSize=-1;
     private boolean lastTheme,lastStale;
@@ -46,39 +46,28 @@ public final class MusicDisplayActivity extends Activity {
         MusicUi.header(layout,R.drawable.ic_karoo_music,"Karoo Music","Music display");
         LinearLayout connection=MusicUi.card(layout);
         status=label(connection,"",18);
-        pairing=new PairingUi(this,()->MusicDisplayService.running);
-        pair=button(connection,"Manage pairing",()->pairing.open(true));
-        automatic=new Switch(this);automatic.setText("Connect from ride fields");
-        automatic.setChecked(MusicDemand.enabled(this));
-        automatic.setOnCheckedChangeListener((v,on)->{
-            if(updatingSwitch)return;
-            if(on&&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
-                updatingSwitch=true;automatic.setChecked(false);updatingSwitch=false;
-                requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;
-            }
-            if(on)MusicDemand.enable(this);else{manual=false;MusicDemand.disable(this);}
-        });connection.addView(automatic);
+        pairing=new PairingUi(this,MusicDemand::busy);
+        connect=button(connection,"Connect",()->{
+            if(MusicDemand.busy())MusicDemand.stop(this);else startConnection();
+            render();
+        });
+        pair=button(connection,"Pair phone",()->{
+            if(PairingStore.exists(this))pairing.delete(()->MusicDemand.stop(this));
+            else pairing.open(true);
+        });
+        qr=button(connection,"Show pairing QR code",()->pairing.showSavedCode());
         LinearLayout display=MusicUi.card(layout);label(display,"Display",18);
         theme=new Switch(this);theme.setText("Dark ride theme");theme.setChecked(getSharedPreferences("music_display",MODE_PRIVATE).getBoolean("dark",false));
         theme.setOnCheckedChangeListener((v,on)->{getSharedPreferences("music_display",MODE_PRIVATE).edit().putBoolean("dark",on).apply();render();});
         display.addView(theme);
-        label(layout,"Start Karoo Music on your phone, then open a ride page with the music field.",14);
+        label(layout,"Start Karoo Music on your phone, then connect here or tap the inactive ride field. Disconnect using this screen or the field’s power button. Saved pairing is retained.",14);
         advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);
         button(layout,"Preview & diagnostics",()->{
             boolean show=advanced.getVisibility()!=View.VISIBLE;
             advanced.setVisibility(show?View.VISIBLE:View.GONE);
-            if(!show&&manual){manual=false;MusicDemand.endManual();}
             if(show){last=null;render();}
         });
         layout.addView(advanced);advanced.setVisibility(View.GONE);
-        connect=button(advanced,"Connect preview",()->{
-            if(manual){manual=false;MusicDemand.endManual();return;}
-            if(!PairingStore.exists(this)){pairing.open(true);return;}
-            if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
-                requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;
-            }
-            manual=true;MusicDemand.manualStart(this);
-        });
         details=label(advanced,"",12);
         size=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
                 new String[]{"Small square","Compact wide","Medium wide","Half page","Full page"});
@@ -94,13 +83,14 @@ public final class MusicDisplayActivity extends Activity {
     }
     private void render(){
         if(preview==null)return;
-        boolean running=MusicDisplayService.running,saved=PairingStore.exists(this);
+        boolean busy=MusicDemand.busy(),saved=PairingStore.exists(this);
         DisplayState state=DisplayState.current;
-        status.setText((saved?"Paired":"Not paired")+"\n"+(running?state.friendlyStatus():"Ready for ride"));
-        pair.setEnabled(!running);
-        updatingSwitch=true;automatic.setChecked(MusicDemand.enabled(this));updatingSwitch=false;
+        status.setText((saved?"Pairing saved":"Not paired")+"\n"+(busy?state.friendlyStatus():"Inactive"));
+        pair.setText(saved?"Delete pairing":"Pair phone");
+        qr.setVisibility(saved?View.VISIBLE:View.GONE);
+        qr.setEnabled(!busy);
+        connect.setText(busy?"Disconnect":"Connect");
         if(advanced.getVisibility()!=View.VISIBLE)return;
-        connect.setText(manual?"Stop preview connection":"Connect preview");
         details.setText(MusicDisplayService.message);
         int n=Math.max(0,size.getSelectedItemPosition());
         MusicFieldRenderer.Kind kind=MusicFieldRenderer.Kind.values()[n];
@@ -110,14 +100,27 @@ public final class MusicDisplayActivity extends Activity {
             last=state;lastSize=n;lastTheme=dark;lastStale=stale;lastTick=tick;
         }
     }
+    private void startConnection(){
+        if(!PairingStore.exists(this)){pairing.open(true);return;}
+        if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+            connectAfterPermission=true;
+            requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},1);return;
+        }
+        if(!MusicDemand.start(this)){
+            String missing=MusicDemand.prerequisite(this);
+            Toast.makeText(this,missing!=null?missing:"Could not start connection",Toast.LENGTH_LONG).show();
+        }
+    }
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
         super.onRequestPermissionsResult(request,permissions,results);
-        if(request==1&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)MusicDemand.enable(this);
+        if(request==1&&connectAfterPermission){
+            connectAfterPermission=false;
+            if(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)startConnection();
+        }
     }
     @Override protected void onResume(){super.onResume();h.removeCallbacks(update);h.post(update);}
     @Override protected void onPause(){
         h.removeCallbacks(update);if(pairing!=null)pairing.close();
-        if(manual){manual=false;MusicDemand.endManual();}
         super.onPause();
     }
 }

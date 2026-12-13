@@ -20,12 +20,33 @@ import java.util.Arrays;
 import java.util.Collections;
 import org.json.JSONObject;
 
-/** Demand-started, read-only BLE session; retries use fresh authentication. */
+/** User-started, bounded read-only BLE session; retries use fresh authentication. */
 public final class MusicDisplayService extends Service {
     private static final String TAG="KarooMusicDisplay";
     static final String START="start", STOP="stop";
     static volatile boolean running;
     static volatile String message="Stopped";
+    private static MusicDisplayService active;
+    private RideWindow window;
+    private boolean connected;
+    private final Handler deadlineHandler=new Handler(Looper.getMainLooper());
+    private final Runnable expire=this::checkDeadline;
+    static void stopNow(){if(active!=null)active.finish("Stopped");}
+    private void scheduleDeadline(){
+        deadlineHandler.removeCallbacks(expire);
+        if(window!=null)deadlineHandler.postDelayed(expire,
+                Math.max(0,window.deadline()-SystemClock.elapsedRealtime()));
+    }
+    private boolean expired(){
+        if(window!=null&&window.expired(SystemClock.elapsedRealtime())){
+            finish("Connection timed out");return true;
+        }
+        return false;
+    }
+    private void checkDeadline(){if(running&&!expired())scheduleDeadline();}
+    private void markConnected(){
+        if(!connected&&window!=null){connected=true;window.connected();scheduleDeadline();}
+    }
     private final Handler h=new Handler(Looper.getMainLooper());
     private BluetoothLease lease;
     private BluetoothLeScanner scanner;
@@ -58,13 +79,16 @@ public final class MusicDisplayService extends Service {
     @Override public IBinder onBind(Intent i){return null;}
     @Override public int onStartCommand(Intent i,int flags,int startId){
         if(i!=null&&STOP.equals(i.getAction())){
-            MusicDemand.disable(this);finish("Stopped");return START_NOT_STICKY;
+            MusicDemand.stop(this);return START_NOT_STICKY;
         }
         if(i==null){finish("Stopped");return START_NOT_STICKY;}
         if(!START.equals(i.getAction())){if(!running)stopSelf();return START_NOT_STICKY;}
         if(running)return START_NOT_STICKY;
-        running=true;
-        DisplayState.current=DisplayState.empty("Connecting");
+        if(!MusicDemand.accept(i)){stopSelfResult(startId);return START_NOT_STICKY;}
+        running=true;active=this;connected=false;
+        window=new RideWindow(SystemClock.elapsedRealtime(),600000L,43200000L);
+        DisplayState.publish(DisplayState.empty("Connecting"));
+        scheduleDeadline();
         try{
             NotificationManager nm=getSystemService(NotificationManager.class);
             nm.createNotificationChannel(new NotificationChannel("music_display","Music display",NotificationManager.IMPORTANCE_LOW));
@@ -79,16 +103,16 @@ public final class MusicDisplayService extends Service {
         return START_NOT_STICKY;
     }
     private void beginAttempt(){
-        if(!running)return;
+        if(!running||expired())return;
         stage="lease";
         if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED
                 ||Settings.Secure.getInt(getContentResolver(),Settings.Secure.LOCATION_MODE,0)==0){
             finish("Location permission/services required");return;
         }
-        if(!PairingStore.exists(this)){finish("No saved pairing; use Pair / forget");return;}
+        if(!PairingStore.exists(this)){finish("No saved pairing; pair phone first");return;}
         try{key=PairingStore.load(this);}
         catch(Exception e){finish("FAIL: saved pairing could not be loaded ("+e.getClass().getSimpleName()+")");return;}
-        DisplayState.current=DisplayState.empty("Connecting to phone");
+        DisplayState.publish(DisplayState.empty("Connecting to phone"));
         report("PASS: saved pairing credential loaded");
         try{
             lease=new BluetoothLease(this,"music-display",this::report);
@@ -98,6 +122,7 @@ public final class MusicDisplayService extends Service {
     private void report(String s){message=s;Log.i(TAG,s);}
     private void arm(String s,long ms){stage=s;h.removeCallbacks(timeout);h.postDelayed(timeout,ms);}
     private void beginScan(){
+        if(!running||expired())return;
         try{
             BluetoothAdapter a=getSystemService(BluetoothManager.class).getAdapter();
             scanner=a.getBluetoothLeScanner();
@@ -254,7 +279,7 @@ public final class MusicDisplayService extends Service {
         catch(RuntimeException e){retry("FAIL: "+s+" "+e.getClass().getSimpleName());}
     }
     private void send(byte[] request,int block){
-        if(!running||!"ready".equals(stage)||channel==null)return;
+        if(!running||expired()||!"ready".equals(stage)||channel==null)return;
         h.removeCallbacks(refresh);requestedBlock=block;
         if(block==-1)dirty=false;
         try{
@@ -265,7 +290,7 @@ public final class MusicDisplayService extends Service {
     // The first notification can arrive before the write acknowledgement.
     // Complete only once both the write and authenticated record are available.
     private void completeResponse()throws Exception{
-        if(!writeAck||completedRecord==null)return;
+        if(!running||expired()||!writeAck||completedRecord==null)return;
         byte[] plain=channel.open(completedRecord);
         completedRecord=null;frame=null;writeAck=false;
         h.removeCallbacks(timeout);stage="ready";
@@ -294,7 +319,9 @@ public final class MusicDisplayService extends Service {
             }
         }
         previewBytes=thumbBytes;previewId=thumbId;
-        DisplayState.current=DisplayState.parse(j,decoded);
+        DisplayState snapshot=DisplayState.parse(j,decoded);
+        markConnected();
+        DisplayState.publish(snapshot);
         backoff.reset();
         if(++snapshots==1||snapshots%10==0)report("PASS: decrypted snapshots="+snapshots);
         if(image!=null){
@@ -318,7 +345,7 @@ public final class MusicDisplayService extends Service {
         if(image==null||decoded!=null||plain.length!=previewBytes||!previewId.equals(ArtworkWire.id(plain)))
             throw new SecurityException("preview mismatch");
         decoded=decode(plain,ArtworkWire.PREVIEW_DIMENSION);
-        DisplayState.current=DisplayState.current.withArt(decoded);
+        DisplayState.publish(DisplayState.current.withArt(decoded));
         report("PASS: artwork preview "+decoded.getWidth()+"x"+decoded.getHeight()+" bytes="+previewBytes
                 +" ms="+(SystemClock.elapsedRealtime()-imageStarted));
         h.post(refresh);
@@ -333,7 +360,7 @@ public final class MusicDisplayService extends Service {
             decoded=decode(jpg,ArtworkWire.MAX_DIMENSION);
             covers.put(imageId,decoded);
             image=null;
-            DisplayState.current=DisplayState.current.withArt(decoded);
+            DisplayState.publish(DisplayState.current.withArt(decoded));
             report("PASS: artwork decoded "+decoded.getWidth()+"x"+decoded.getHeight()+" bytes="+imageBytes
                     +" ms="+(SystemClock.elapsedRealtime()-imageStarted));
         }
@@ -354,18 +381,20 @@ public final class MusicDisplayService extends Service {
         if(lease!=null){lease.release();lease=null;}
     }
     private void retry(String reason){
-        if(!running||"backoff".equals(stage))return;
+        if(!running||"backoff".equals(stage)||expired())return;
+        if(connected){connected=false;window.disconnected(SystemClock.elapsedRealtime());scheduleDeadline();}
         releaseTransport();
         long delay=backoff.nextMillis();
         stage="backoff";
-        DisplayState.current=DisplayState.empty("Phone unavailable");
+        DisplayState.publish(DisplayState.empty("Phone unavailable"));
         report(reason+"; retry in "+(delay/1000)+" s");
         h.postDelayed(retryConnect,delay);
     }
     private void release(){
-        running=false;releaseTransport();covers.evictAll();
-        DisplayState.current=DisplayState.empty("Phone disconnected");
+        running=false;active=null;connected=false;window=null;deadlineHandler.removeCallbacks(expire);
+        MusicDemand.ended();releaseTransport();covers.evictAll();
+        DisplayState.publish(DisplayState.empty("Tap to connect"));
     }
-    private void finish(String s){release();report(s);DisplayState.current=DisplayState.empty(s);stopForeground(true);stopSelf();}
+    private void finish(String s){report(s);release();stopForeground(true);stopSelf();}
     @Override public void onDestroy(){if(running){release();report("Service destroyed; Bluetooth released");}stopForeground(true);super.onDestroy();}
 }

@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ImageView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/music_field_image" android:layout_width="match_parent"
-    android:layout_height="match_parent" android:scaleType="fitXY"
-    android:contentDescription="Music display" />
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/music_field_image" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:scaleType="fitXY"
+        android:contentDescription="Music display" />
+    <ImageView android:id="@+id/music_field_disconnect" android:layout_width="30dp"
+        android:layout_height="30dp" android:layout_gravity="top|end"
+        android:layout_margin="3dp" android:padding="5dp" android:scaleType="fitCenter"
+        android:background="@drawable/music_field_button" android:src="@drawable/ic_music_power"
+        android:contentDescription="Disconnect phone" android:visibility="gone" />
+</FrameLayout>
