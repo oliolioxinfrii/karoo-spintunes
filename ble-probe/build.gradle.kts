@@ -8,9 +8,10 @@ android {
         applicationId = "io.karoomedia.bleprobe"
         minSdk = 26
         targetSdk = 27
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
     }
+    sourceSets.getByName("main").java.srcDir("../probe-shared/src/main/java")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8

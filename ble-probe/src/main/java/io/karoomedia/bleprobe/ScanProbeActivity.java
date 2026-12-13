@@ -25,6 +25,10 @@ import android.provider.Settings;
 import android.util.Log;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
+import android.text.InputType;
+import io.karoomedia.protocol.ProbeAuth;
+import java.security.MessageDigest;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -45,6 +49,11 @@ public final class ScanProbeActivity extends Activity {
     private ScanCallback callback;
     private TextView output;
     private Button start, connect;
+    private boolean companion;
+    private ParcelUuid scanTarget;
+    private EditText keyInput;
+    private byte[] key, phoneNonce, karooNonce;
+    private BluetoothGattCharacteristic auth;
     private BluetoothDevice target;
     private boolean ambiguous;
     private BluetoothGatt gatt;
@@ -57,14 +66,24 @@ public final class ScanProbeActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        companion = getIntent().getBooleanExtra("companion", false);
+        scanTarget = companion ? new ParcelUuid(ProbeAuth.SERVICE) : TARGET;
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
+        if (companion) {
+            keyInput = new EditText(this);
+            keyInput.setSingleLine(true);
+            keyInput.setSaveEnabled(false);
+            keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            keyInput.setHint("32-hex-digit phone test key");
+            layout.addView(keyInput);
+        }
         start = new Button(this);
         start.setText("Start 60-second scan");
         start.setOnClickListener(v -> requestScan());
         layout.addView(start);
         connect = new Button(this);
-        connect.setText("Connect and read media title");
+        connect.setText(companion ? "Connect and authenticate" : "Connect and read media title");
         connect.setEnabled(false);
         connect.setOnClickListener(v -> connectTarget());
         layout.addView(connect);
@@ -78,7 +97,7 @@ public final class ScanProbeActivity extends Activity {
         layout.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
         lease = new BluetoothLease(this, "scan-probe", this::report);
-        report("Target UUID: " + TARGET);
+        report("Target UUID: " + scanTarget);
         report("Scan unfiltered; only target UUID matches are identified.");
     }
 
@@ -100,6 +119,15 @@ public final class ScanProbeActivity extends Activity {
         if (location == Settings.Secure.LOCATION_MODE_OFF) {
             report("FAIL: Location services OFF; enable them before testing reception.");
             return;
+        }
+        if (companion) {
+            try { key = ProbeAuth.parseKey(keyInput.getText().toString().trim()); }
+            catch (IllegalArgumentException e) {
+                report("FAIL: enter the phone's 32 hexadecimal digits");
+                return;
+            }
+            keyInput.setText("");
+            keyInput.setEnabled(false);
         }
         start.setEnabled(false);
         total = matches = intervalTotal = intervalMatches = 0;
@@ -166,7 +194,7 @@ public final class ScanProbeActivity extends Activity {
         intervalTotal++;
         ScanRecord record = result.getScanRecord();
         List<ParcelUuid> uuids = record == null ? null : record.getServiceUuids();
-        if (uuids != null && uuids.contains(TARGET)) {
+        if (uuids != null && uuids.contains(scanTarget)) {
             matches++;
             intervalMatches++;
             if (matches == 1)
@@ -271,6 +299,17 @@ public final class ScanProbeActivity extends Activity {
                 report("PASS: GATT service discovery; count=" + current.getServices().size());
                 for (BluetoothGattService service : current.getServices())
                     report("Service " + service.getUuid());
+                if (companion) {
+                    BluetoothGattService service = current.getService(ProbeAuth.SERVICE);
+                    auth = service == null ? null : service.getCharacteristic(ProbeAuth.AUTH);
+                    if (auth == null) {
+                        finishScan("FAIL: companion authentication characteristic absent");
+                        return;
+                    }
+                    stage = "phone nonce";
+                    readAuth(current);
+                    return;
+                }
                 BluetoothGattService media = current.getService(GMCS);
                 if (media == null) {
                     finishScan("GMCS absent; GATT transport verified");
@@ -298,7 +337,12 @@ public final class ScanProbeActivity extends Activity {
             byte[] raw = characteristic.getValue();
             final byte[] value = raw == null ? new byte[0] : raw.clone();
             runOnUiThread(() -> {
-                if (current != gatt || !"title read".equals(stage)
+                if (current != gatt) return;
+                if (companion) {
+                    if (ProbeAuth.AUTH.equals(characteristic.getUuid())) handleAuthRead(current, status, value);
+                    return;
+                }
+                if (!"title read".equals(stage)
                         || !TRACK_TITLE.equals(characteristic.getUuid())) return;
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     report("PASS: Track Title read; value="
@@ -307,13 +351,70 @@ public final class ScanProbeActivity extends Activity {
                 } else finishScan("FAIL: Track Title read status=" + status);
             });
         }
+        @Override public void onCharacteristicWrite(BluetoothGatt current,
+                BluetoothGattCharacteristic characteristic, int status) {
+            runOnUiThread(() -> {
+                if (!companion || current != gatt || !ProbeAuth.AUTH.equals(characteristic.getUuid())) return;
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    finishScan("FAIL: " + stage + " status=" + status);
+                    return;
+                }
+                if ("Karoo nonce".equals(stage)) {
+                    stage = "phone proof";
+                    readAuth(current);
+                } else if ("Karoo proof".equals(stage)) {
+                    report("PASS: phone accepted Karoo proof");
+                    finishScan("PASS: mutual key-possession test complete");
+                }
+            });
+        }
     };
+
+    private void readAuth(BluetoothGatt current) {
+        try {
+            if (current.readCharacteristic(auth)) armTimeout(15000);
+            else finishScan("FAIL: " + stage + " read rejected");
+        } catch (RuntimeException e) { finishScan("FAIL: read: " + e); }
+    }
+
+    private void writeAuth(BluetoothGatt current, byte[] value) {
+        try {
+            auth.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            if (auth.setValue(value) && current.writeCharacteristic(auth)) armTimeout(15000);
+            else finishScan("FAIL: " + stage + " write rejected");
+        } catch (RuntimeException e) { finishScan("FAIL: write: " + e); }
+    }
+
+    private void handleAuthRead(BluetoothGatt current, int status, byte[] value) {
+        if (status != BluetoothGatt.GATT_SUCCESS || value.length != ProbeAuth.SIZE) {
+            finishScan("FAIL: " + stage + " status=" + status + " length=" + value.length);
+            return;
+        }
+        if ("phone nonce".equals(stage)) {
+            phoneNonce = value;
+            karooNonce = ProbeAuth.random();
+            stage = "Karoo nonce";
+            writeAuth(current, karooNonce);
+        } else if ("phone proof".equals(stage)) {
+            if (!MessageDigest.isEqual(value, ProbeAuth.proof(key, phoneNonce, karooNonce, true))) {
+                finishScan("FAIL: phone proof mismatch");
+                return;
+            }
+            report("PASS: phone proved possession of test key");
+            stage = "Karoo proof";
+            writeAuth(current, ProbeAuth.proof(key, phoneNonce, karooNonce, false));
+        }
+    }
 
     private void finishScan(String reason) {
         stopScanning();
         BluetoothGatt old = gatt;
         gatt = null;
         stage = null;
+        auth = null;
+        if (key != null) java.util.Arrays.fill(key, (byte) 0);
+        key = phoneNonce = karooNonce = null;
+        if (keyInput != null) keyInput.setEnabled(true);
         target = null;
         ambiguous = false;
         if (old != null) {

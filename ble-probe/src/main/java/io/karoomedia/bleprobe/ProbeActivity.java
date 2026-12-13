@@ -59,6 +59,11 @@ public final class ProbeActivity extends Activity {
         scan.setText("Test phone BLE advertisement");
         scan.setOnClickListener(v -> startActivity(new android.content.Intent(this, ScanProbeActivity.class)));
         layout.addView(scan);
+        Button companion = new Button(this);
+        companion.setText("Test custom companion");
+        companion.setOnClickListener(v -> startActivity(new android.content.Intent(this, ScanProbeActivity.class)
+                .putExtra("companion", true)));
+        layout.addView(companion);
         Button stop = new Button(this);
         stop.setText("Stop");
         stop.setOnClickListener(v -> { stopProbe(); report("Stopped"); });
