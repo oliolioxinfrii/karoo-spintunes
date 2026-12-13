@@ -29,6 +29,9 @@ final class ArtworkCache {
             if (source == null) throw new IllegalStateException("bitmap copy");
             // Exact pixel equality, not sampled hash equality. Keep only a bounded image.
             Bitmap canonical = scale(source, ArtworkWire.MAX_DIMENSION);
+            if (canonical.getConfig() != Bitmap.Config.ARGB_8888)
+                canonical = canonical.copy(Bitmap.Config.ARGB_8888, false);
+            if (canonical == null) throw new IllegalStateException("bitmap conversion");
             if (previous != null && canonical.sameAs(previous)) return;
             clear();
             long start = SystemClock.elapsedRealtime();
@@ -51,6 +54,7 @@ final class ArtworkCache {
                 }
             }
             status = "encode_failed";
+            previous = canonical.copy(Bitmap.Config.ARGB_8888, false);
             Log.w("KarooArtworkProbe", "Artwork exceeded bounded JPEG budget");
         } catch (Exception e) {
             clear();

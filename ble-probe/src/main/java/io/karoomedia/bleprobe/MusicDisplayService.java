@@ -162,7 +162,7 @@ public final class MusicDisplayService extends Service {
                     Arrays.fill(key,(byte)0);key=phoneNonce=karooNonce=null;
                     report("PASS: mutually authenticated encrypted session");
                     if(g.requestMtu(247))arm("mtu",15000);
-                    else {report("MTU request rejected; using default 20-byte chunks");stage="ready";send(new byte[]{ArtworkWire.REFRESH},-1);}
+                    else finish("FAIL: MTU request rejected; no unverified fallback");
                 }else if(ArtworkWire.DATA.equals(c.getUuid())&&"data write".equals(stage)){
                     frame=new MediaChannel.FrameReader(chunk);read(data,"data read");
                 }else throw new IllegalStateException("unexpected write");

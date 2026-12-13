@@ -7,7 +7,6 @@ import org.json.JSONObject;
 /** Immutable published snapshots shared by the foreground service and views. */
 final class DisplayState {
     static volatile DisplayState current = empty("Phone disconnected");
-    static volatile boolean dark;
     final String title, artist, album, state, artId, artStatus;
     final long position, duration, received;
     final Bitmap art;
@@ -30,11 +29,11 @@ final class DisplayState {
     DisplayState withArt(Bitmap b) {
         return new DisplayState(title,artist,album,state,position,duration,artId,artStatus,b,received);
     }
-    boolean stale() { return received>0 && SystemClock.elapsedRealtime()-received>20000; }
+    boolean stale() { return !"preview".equals(artStatus) && received>0 && SystemClock.elapsedRealtime()-received>20000; }
     long elapsed() {
         if (position<0) return -1;
         long p=position;
-        if ("Playing".equals(state) && !stale()) p+=Math.max(0,SystemClock.elapsedRealtime()-received);
+        if ("Playing".equals(state) && !"preview".equals(artStatus) && !stale()) p+=Math.max(0,SystemClock.elapsedRealtime()-received);
         return duration>=0?Math.min(p,duration):p;
     }
     static DisplayState preview() {
