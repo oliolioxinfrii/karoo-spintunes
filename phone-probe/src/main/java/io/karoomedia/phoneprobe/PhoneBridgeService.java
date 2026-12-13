@@ -48,6 +48,8 @@ public final class PhoneBridgeService extends Service {
     static final String START = "io.karoomedia.phoneprobe.START";
     static final String STOP = "io.karoomedia.phoneprobe.STOP";
     static final String MUSIC = "music";
+    static final String DISPATCH = "dispatch";
+    private MediaAccess.Dispatch method;
     private static final String CHANNEL_ID = "karoo_connection";
     private static final int NOTIFICATION_ID = 11;
     private static final ArrayDeque<String> lines = new ArrayDeque<>();
@@ -102,6 +104,9 @@ public final class PhoneBridgeService extends Service {
                     .build();
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
             report("PASS: connectedDevice foreground service started");
+            method = MediaAccess.Dispatch.valueOf(intent.getStringExtra(DISPATCH) == null
+                    ? MediaAccess.Dispatch.TRANSPORT.name() : intent.getStringExtra(DISPATCH));
+            if (music) report("Playback command method: " + method.name());
             startTest();
         } catch (RuntimeException e) {
             finishTest("FAIL: foreground service start: " + e.getClass().getSimpleName());
@@ -282,11 +287,11 @@ public final class PhoneBridgeService extends Service {
                                 byte[] command = channel.open(copy);
                                 if (command.length != 1 || !MediaChannel.validCommand(command[0]))
                                     throw new GeneralSecurityException("command type");
-                                byte[] snapshot = MediaAccess.execute(PhoneBridgeService.this, command[0]);
+                                byte[] snapshot = MediaAccess.execute(PhoneBridgeService.this, command[0], method);
                                 pendingFrame = MediaChannel.frame(channel.seal(snapshot));
                                 frameOffset = 0;
                                 status = BluetoothGatt.GATT_SUCCESS;
-                                if (command[0] != MediaChannel.REFRESH) report("Authenticated playback request: " + command[0]);
+                                if (command[0] != MediaChannel.REFRESH) report("Authenticated playback request: " + command[0] + " method=" + method.name());
                                 if (++snapshots == 1 || snapshots % 10 == 0)
                                     report("Encrypted media snapshots prepared: " + snapshots);
                             } catch (Exception e) {

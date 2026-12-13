@@ -3,6 +3,12 @@ package io.karoomedia.phoneprobe;
 import android.content.ComponentName;
 import android.content.Context;
 import android.media.MediaMetadata;
+import android.media.AudioManager;
+import android.app.KeyguardManager;
+import android.os.Build;
+import android.os.PowerManager;
+import android.util.Log;
+import android.view.KeyEvent;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
@@ -13,6 +19,16 @@ import java.nio.charset.StandardCharsets;
 
 final class MediaAccess {
     private static final String YOUTUBE_MUSIC = "com.google.android.apps.youtube.music";
+    enum Dispatch {
+        TRANSPORT("Transport controls (baseline)"),
+        SESSION_BUTTON("Session media buttons"),
+        SYSTEM_KEY("System media keys");
+
+        private final String label;
+        Dispatch(String label) { this.label = label; }
+        @Override public String toString() { return label; }
+    }
+
     private MediaAccess() {}
 
     static ComponentName component(Context context) {
@@ -31,7 +47,7 @@ final class MediaAccess {
         return selected;
     }
 
-    static byte[] execute(Context context, int command) throws Exception {
+    static byte[] execute(Context context, int command, Dispatch method) throws Exception {
         MediaController controller = null;
         String result = "snapshot";
         try {
@@ -44,16 +60,17 @@ final class MediaAccess {
                     : command == MediaChannel.PREVIOUS ? 4 : 8;
             if (controller == null || (mask & required) == 0) result = "Command unavailable";
             else {
-                MediaController.TransportControls controls = controller.getTransportControls();
-                switch (command) {
-                    case MediaChannel.PLAY: controls.play(); break;
-                    case MediaChannel.PAUSE: controls.pause(); break;
-                    case MediaChannel.PREVIOUS: controls.skipToPrevious(); break;
-                    case MediaChannel.NEXT: controls.skipToNext(); break;
-                    default: throw new IllegalArgumentException("command");
+                try {
+                    result = dispatch(context, controller, command, method);
+                } catch (RuntimeException e) {
+                    result = "Dispatch failed: " + e.getClass().getSimpleName();
                 }
-                result = "Command dispatched; awaiting player state";
             }
+            Log.i("KarooPhoneProbe", "Media dispatch: method=" + method.name()
+                    + " command=" + command
+                    + " locked=" + context.getSystemService(KeyguardManager.class).isDeviceLocked()
+                    + " interactive=" + context.getSystemService(PowerManager.class).isInteractive()
+                    + " result=" + result);
         }
         MediaMetadata metadata = controller == null ? null : controller.getMetadata();
         state = controller == null ? null : controller.getPlaybackState();
@@ -74,6 +91,52 @@ final class MediaAccess {
         snapshot.put("actions", mask(state));
         snapshot.put("result", result);
         return snapshot.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String dispatch(Context context, MediaController controller, int command,
+            Dispatch method) {
+        if (method == Dispatch.TRANSPORT) {
+            MediaController.TransportControls controls = controller.getTransportControls();
+            switch (command) {
+                case MediaChannel.PLAY: controls.play(); break;
+                case MediaChannel.PAUSE: controls.pause(); break;
+                case MediaChannel.PREVIOUS: controls.skipToPrevious(); break;
+                case MediaChannel.NEXT: controls.skipToNext(); break;
+                default: throw new IllegalArgumentException("command");
+            }
+            return "Command dispatched; awaiting player state";
+        }
+
+        int code;
+        switch (command) {
+            case MediaChannel.PLAY: code = KeyEvent.KEYCODE_MEDIA_PLAY; break;
+            case MediaChannel.PAUSE: code = KeyEvent.KEYCODE_MEDIA_PAUSE; break;
+            case MediaChannel.PREVIOUS: code = KeyEvent.KEYCODE_MEDIA_PREVIOUS; break;
+            case MediaChannel.NEXT: code = KeyEvent.KEYCODE_MEDIA_NEXT; break;
+            default: throw new IllegalArgumentException("command");
+        }
+        long now = SystemClock.uptimeMillis();
+        KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0);
+        KeyEvent up = new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0);
+        if (method == Dispatch.SESSION_BUTTON) {
+            boolean downAccepted = controller.dispatchMediaButtonEvent(down);
+            boolean upAccepted = controller.dispatchMediaButtonEvent(up);
+            return "Session buttons: down=" + downAccepted + " up=" + upAccepted;
+        }
+        if (method == Dispatch.SYSTEM_KEY) {
+            // Global dispatch has no atomic target selection. Limit the experiment
+            // to the currently selected YouTube Music session; never fall back.
+            if (Build.VERSION.SDK_INT < 33) return "System keys require Android 13+ for target check";
+            MediaSessionManager manager = context.getSystemService(MediaSessionManager.class);
+            if (!YOUTUBE_MUSIC.equals(manager.getMediaKeyEventSessionPackageName())
+                    || !controller.getSessionToken().equals(manager.getMediaKeyEventSession()))
+                return "System keys blocked: YouTube Music not selected by Android";
+            AudioManager audio = context.getSystemService(AudioManager.class);
+            audio.dispatchMediaKeyEvent(down);
+            audio.dispatchMediaKeyEvent(up);
+            return "System keys submitted; awaiting player state";
+        }
+        throw new IllegalArgumentException("dispatch method");
     }
 
     private static String field(MediaMetadata metadata, String key) {

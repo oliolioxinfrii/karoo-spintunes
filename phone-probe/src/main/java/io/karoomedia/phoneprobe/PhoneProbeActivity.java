@@ -14,6 +14,8 @@ import android.provider.Settings;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.Spinner;
+import android.widget.ArrayAdapter;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -24,6 +26,7 @@ public final class PhoneProbeActivity extends Activity {
     };
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Button music, diagnostic, stop;
+    private Spinner dispatch;
     private TextView status, output;
     private final Runnable update = new Runnable() {
         @Override public void run() {
@@ -59,6 +62,16 @@ public final class PhoneProbeActivity extends Activity {
             });
             layout.addView(notifications);
         }
+        TextView label = new TextView(this);
+        label.setText("Playback command method (fixed until Stop)");
+        layout.addView(label);
+        dispatch = new Spinner(this);
+        ArrayAdapter<MediaAccess.Dispatch> methods = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, MediaAccess.Dispatch.values());
+        methods.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        dispatch.setAdapter(methods);
+        dispatch.setSelection(getPreferences(MODE_PRIVATE).getInt("dispatch", 0));
+        layout.addView(dispatch);
         music = new Button(this);
         music.setText("Start background music remote");
         music.setOnClickListener(v -> start(true));
@@ -93,7 +106,8 @@ public final class PhoneProbeActivity extends Activity {
         music.setEnabled(!running);
         diagnostic.setEnabled(!running);
         stop.setEnabled(running);
-        status.setText("Karoo Phone Probe v0.5 — " + (running ? "Service running" : "Service stopped"));
+        dispatch.setEnabled(!running);
+        status.setText("Karoo Phone Probe v0.6 — " + (running ? "Service running" : "Service stopped"));
         String messages = PhoneBridgeService.messages();
         if (messages.isEmpty()) messages = "Provision a fresh key on both devices via WSL before starting.";
         if (!messages.contentEquals(output.getText())) output.setText(messages);
@@ -113,8 +127,11 @@ public final class PhoneProbeActivity extends Activity {
             return;
         }
         try {
+            MediaAccess.Dispatch method = (MediaAccess.Dispatch) dispatch.getSelectedItem();
+            getPreferences(MODE_PRIVATE).edit().putInt("dispatch", method.ordinal()).apply();
             startForegroundService(new Intent(this, PhoneBridgeService.class)
-                    .setAction(PhoneBridgeService.START).putExtra(PhoneBridgeService.MUSIC, musicMode));
+                    .setAction(PhoneBridgeService.START).putExtra(PhoneBridgeService.MUSIC, musicMode)
+                    .putExtra(PhoneBridgeService.DISPATCH, method.name()));
         } catch (RuntimeException e) {
             android.widget.Toast.makeText(this, "Service start failed: " + e.getClass().getSimpleName(),
                     android.widget.Toast.LENGTH_LONG).show();
