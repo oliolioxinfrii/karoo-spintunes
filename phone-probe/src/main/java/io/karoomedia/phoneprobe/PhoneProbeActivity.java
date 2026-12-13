@@ -29,6 +29,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import io.karoomedia.protocol.ProbeAuth;
+import io.karoomedia.protocol.ProbeKey;
+import java.io.IOException;
 import java.security.MessageDigest;
 import java.util.Arrays;
 
@@ -64,7 +66,7 @@ public final class PhoneProbeActivity extends Activity {
             return windowInsets;
         });
         start = new Button(this);
-        start.setText("Start companion test");
+        start.setText("Start ADB-provisioned test");
         start.setOnClickListener(v -> startTest());
         layout.addView(start);
         Button stop = new Button(this);
@@ -81,8 +83,9 @@ public final class PhoneProbeActivity extends Activity {
         layout.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
         layout.requestApplyInsets();
-        report("Karoo Phone Probe v0.2");
+        report("Karoo Phone Probe v0.3");
         report("Foreground key-possession diagnostic. No media permissions or data.");
+        report("Provision a fresh key on both devices via WSL before starting.");
     }
 
     private int dp(int value) {
@@ -113,8 +116,13 @@ public final class PhoneProbeActivity extends Activity {
             }
             advertiser = adapter.getBluetoothLeAdvertiser();
             if (advertiser == null) { finishTest("FAIL: advertiser unavailable"); return; }
-            key = ProbeAuth.random();
-            keyView.setText("Temporary test key (enter on Karoo):\n" + ProbeAuth.hex(key));
+            try { key = ProbeKey.consume(this); }
+            catch (IOException | IllegalArgumentException | SecurityException e) {
+                finishTest("FAIL: " + e.getMessage() + "; provision a fresh key via WSL");
+                return;
+            }
+            keyView.setText("Temporary test key loaded. Start the Karoo test.");
+            report("PASS: ADB-provisioned key loaded");
             server = manager.openGattServer(this, callbacks(attempt));
             if (server == null) { finishTest("FAIL: openGattServer returned null"); return; }
             BluetoothGattService service = new BluetoothGattService(ProbeAuth.SERVICE,
@@ -176,17 +184,9 @@ public final class PhoneProbeActivity extends Activity {
             @Override public void onConnectionStateChange(BluetoothDevice device, int status, int state) {
                 handler.post(() -> {
                     if (attempt != generation || server == null) return;
-                    if (state == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                        if (peer != null && !peer.equals(device)) {
-                            server.cancelConnection(device);
-                            return;
-                        }
-                        peer = device;
-                        phoneNonce = ProbeAuth.random();
-                        karooNonce = null;
-                        phase = 0;
-                        report("Peer connected; bond state=" + device.getBondState());
-                    } else if (device.equals(peer)) {
+                    // Android can deliver connection events from other GATT clients.
+                    // Claim a peer only when it reads this diagnostic characteristic.
+                    if (state == BluetoothProfile.STATE_DISCONNECTED && device.equals(peer)) {
                         clearPeer();
                         report("Peer disconnected; status=" + status);
                     }
@@ -198,9 +198,15 @@ public final class PhoneProbeActivity extends Activity {
                 handler.post(() -> {
                     if (attempt != generation || server == null) return;
                     byte[] value = null;
-                    if (device.equals(peer) && offset == 0 && ProbeAuth.AUTH.equals(characteristic.getUuid())) {
-                        if (phase == 0) { value = phoneNonce; phase = 1; }
-                        else if (phase == 2) {
+                    if (offset == 0 && ProbeAuth.AUTH.equals(characteristic.getUuid())) {
+                        if (peer == null) {
+                            peer = device;
+                            phoneNonce = ProbeAuth.random();
+                            phase = 0;
+                            report("Authentication characteristic requested; bond state=" + device.getBondState());
+                        }
+                        if (device.equals(peer) && phase == 0) { value = phoneNonce; phase = 1; }
+                        else if (device.equals(peer) && phase == 2) {
                             value = ProbeAuth.proof(key, phoneNonce, karooNonce, true);
                             phase = 3;
                         }

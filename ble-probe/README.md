@@ -26,11 +26,21 @@ A target match establishes advertisement reception, not a GATT connection. With 
 
 ## Custom companion key-possession test
 
-Build the second, standalone Android 12+ application with `./gradlew -p phone-probe assembleDebug`. Install only on the phone. Stop nRF Connect advertising and open **Karoo Phone Probe**. Tap Start, grant Nearby devices permission, then tap Start again. The phone creates a new temporary 128-bit key and advertises service `9b751b02-64e3-4ef4-9ce1-3ba88c65e721`. Keep the app visible. It stops on leaving the activity or after five minutes.
+Build both debug APKs: `./gradlew -p ble-probe assembleDebug && ./gradlew -p phone-probe assembleDebug`. Install only the phone APK on the Pixel, and the BLE probe on Karoo. Stop nRF Connect advertising.
 
-On the Karoo select **Test custom companion**, enter the displayed 32 hexadecimal digits, start scanning, then press **Connect and authenticate**. The apps exchange fresh 16-byte nonces and role-separated HMAC-SHA256 proofs truncated to 16 bytes over the two nonces. Both endpoints must accept the appropriate proof. All characteristic values fit the default ATT MTU. Repeat once with a deliberately incorrect key: Karoo must reject the phone proof. The phone logs must not report successful Karoo authentication for that attempt.
+With both devices connected to Windows ADB from WSL, run:
 
-This is a diagnostic, not a production security protocol. It tests key possession and bidirectional characteristic operations without requiring Bluetooth bonding. It provides no confidentiality, channel binding, authenticated encryption of subsequent data, or protection against active relays; it carries no media metadata or commands. The temporary key is not persisted or logged. No notification access is requested. Do not use it to transmit private data or perform actions. Logs: `adb logcat -d -s KarooPhoneProbe` on the phone and `adb logcat -d -s KarooBleProbe` on the Karoo.
+```sh
+bash ble-probe/provision-test-key.sh
+```
+
+The script uses Python 3's standard-library CSPRNG to generate a fresh 128-bit key, then transfers it over the authorized ADB connections to each debug application's private files directory using `run-as`. The key is not printed, supplied as a command-line argument, or committed. Each app consumes and removes its own file when starting the test. Reprovision before each new test. The script assumes exactly one USB Karoo and one physical Pixel 10a, and selects the first connected Pixel ADB transport. If a device rejects `run-as`, stop and inspect the error rather than using root or changing device security.
+
+Open **Karoo Phone Probe**, grant Nearby devices permission if necessary, and tap **Start ADB-provisioned test**. Keep the app visible. It stops when leaving the activity or after five minutes. On Karoo open **Test custom companion**, then **Start ADB-provisioned test**. The probe attempts one connection immediately upon the first connectable matching advertisement; authentication, not the Bluetooth address, tests peer key possession. Failure is terminal for that attempt. No user must race the changing address. Other scan modes retain their existing manual selection logic. The phone claims the diagnostic peer only when its authentication characteristic is read; it does not cancel other GATT clients' connections.
+
+The apps exchange fresh 16-byte nonces and role-separated HMAC-SHA256 proofs truncated to 16 bytes. Both endpoints must accept the appropriate proof. All characteristic values fit the default ATT MTU. For a negative control, stop both tests and run `bash ble-probe/provision-test-key.sh --wrong-key`; the apps receive different keys and authentication must fail.
+
+This is a development diagnostic, not a production security protocol. The ADB provisioning path is accepted only by debuggable applications. Keys may remain in private storage until consumed if the test never starts. It provides no confidentiality, channel binding, authenticated encryption of subsequent data, or protection against active relays; it carries no media metadata or commands. No notification access is requested. Logs: `adb logcat -d -s KarooPhoneProbe` on the phone and `adb logcat -d -s KarooBleProbe` on the Karoo. Verify original Hammerhead companion functionality separately.
 
 ## Phone media service
 

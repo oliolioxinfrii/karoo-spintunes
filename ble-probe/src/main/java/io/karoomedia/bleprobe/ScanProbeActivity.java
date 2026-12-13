@@ -25,8 +25,8 @@ import android.provider.Settings;
 import android.util.Log;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.EditText;
-import android.text.InputType;
+import io.karoomedia.protocol.ProbeKey;
+import java.io.IOException;
 import io.karoomedia.protocol.ProbeAuth;
 import java.security.MessageDigest;
 import android.widget.LinearLayout;
@@ -51,7 +51,6 @@ public final class ScanProbeActivity extends Activity {
     private Button start, connect;
     private boolean companion;
     private ParcelUuid scanTarget;
-    private EditText keyInput;
     private byte[] key, phoneNonce, karooNonce;
     private BluetoothGattCharacteristic auth;
     private BluetoothDevice target;
@@ -70,16 +69,8 @@ public final class ScanProbeActivity extends Activity {
         scanTarget = companion ? new ParcelUuid(ProbeAuth.SERVICE) : TARGET;
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        if (companion) {
-            keyInput = new EditText(this);
-            keyInput.setSingleLine(true);
-            keyInput.setSaveEnabled(false);
-            keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            keyInput.setHint("32-hex-digit phone test key");
-            layout.addView(keyInput);
-        }
         start = new Button(this);
-        start.setText("Start 60-second scan");
+        start.setText(companion ? "Start ADB-provisioned test" : "Start 60-second scan");
         start.setOnClickListener(v -> requestScan());
         layout.addView(start);
         connect = new Button(this);
@@ -99,6 +90,7 @@ public final class ScanProbeActivity extends Activity {
         lease = new BluetoothLease(this, "scan-probe", this::report);
         report("Target UUID: " + scanTarget);
         report("Scan unfiltered; only target UUID matches are identified.");
+        if (companion) report("Provision a fresh key on both devices via WSL before starting.");
     }
 
     private void report(String text) {
@@ -121,13 +113,12 @@ public final class ScanProbeActivity extends Activity {
             return;
         }
         if (companion) {
-            try { key = ProbeAuth.parseKey(keyInput.getText().toString().trim()); }
-            catch (IllegalArgumentException e) {
-                report("FAIL: enter the phone's 32 hexadecimal digits");
+            try { key = ProbeKey.consume(this); }
+            catch (IOException | IllegalArgumentException | SecurityException e) {
+                report("FAIL: " + e.getMessage() + "; provision a fresh key via WSL");
                 return;
             }
-            keyInput.setText("");
-            keyInput.setEnabled(false);
+            report("PASS: ADB-provisioned key loaded");
         }
         start.setEnabled(false);
         total = matches = intervalTotal = intervalMatches = 0;
@@ -204,6 +195,11 @@ public final class ScanProbeActivity extends Activity {
                 BluetoothDevice device = result.getDevice();
                 if (target == null) {
                     target = device;
+                    if (companion) {
+                        report("Connectable target detected; attempting authentication immediately.");
+                        connectTarget();
+                        return;
+                    }
                     report("Connectable target detected. Press Connect to test GATT.");
                 } else if (!target.equals(device) && !ambiguous) {
                     ambiguous = true;
@@ -414,7 +410,6 @@ public final class ScanProbeActivity extends Activity {
         auth = null;
         if (key != null) java.util.Arrays.fill(key, (byte) 0);
         key = phoneNonce = karooNonce = null;
-        if (keyInput != null) keyInput.setEnabled(true);
         target = null;
         ambiguous = false;
         if (old != null) {
