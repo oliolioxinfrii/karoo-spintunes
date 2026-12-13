@@ -59,7 +59,6 @@ public final class ScanProbeActivity extends Activity {
     private TextView nowPlaying;
     private Button play, pause, previous, next, refresh;
     private int lastActions;
-    private long readyUntil;
     private final Runnable poll = () -> sendMedia(MediaChannel.REFRESH);
     private ParcelUuid scanTarget;
     private byte[] key, phoneNonce, karooNonce;
@@ -432,7 +431,6 @@ public final class ScanProbeActivity extends Activity {
                         java.util.Arrays.fill(key, (byte) 0);
                         key = phoneNonce = karooNonce = null;
                         report("PASS: encrypted music session initialized");
-                        readyUntil = SystemClock.elapsedRealtime() + 240000;
                         stage = "media ready";
                         sendMedia(MediaChannel.REFRESH);
                     } catch (GeneralSecurityException e) {
@@ -481,10 +479,6 @@ public final class ScanProbeActivity extends Activity {
 
     private void sendMedia(int command) {
         if (!"media ready".equals(stage) || channel == null || gatt == null) return;
-        if (SystemClock.elapsedRealtime() >= readyUntil) {
-            finishScan("Four-minute music session complete");
-            return;
-        }
         handler.removeCallbacks(poll);
         setMediaButtons(false);
         try {
@@ -538,6 +532,7 @@ public final class ScanProbeActivity extends Activity {
                 firstSnapshot = true;
                 report("PASS: decrypted media snapshot");
             }
+            if (++snapshots % 10 == 0) report("Decrypted media snapshots received: " + snapshots);
             handler.postDelayed(poll, 2000);
         } catch (Exception e) {
             finishScan("FAIL: encrypted response invalid (" + e.getClass().getSimpleName() + ")");
@@ -545,6 +540,7 @@ public final class ScanProbeActivity extends Activity {
     }
 
     private boolean firstSnapshot;
+    private int snapshots;
     private static String formatTime(long millis) {
         if (millis < 0) return "--:--";
         long seconds = millis / 1000;
@@ -562,6 +558,7 @@ public final class ScanProbeActivity extends Activity {
         if (channel != null) channel.close();
         channel = null;
         firstSnapshot = false;
+        snapshots = 0;
         lastActions = 0;
         setMediaButtons(false);
         if (nowPlaying != null) nowPlaying.setText("Disconnected");
