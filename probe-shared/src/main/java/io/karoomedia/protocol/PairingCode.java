@@ -4,7 +4,19 @@ import java.util.Locale;
 
 /** 128-bit out-of-band pairing secret, represented as four groups of eight hex digits. */
 public final class PairingCode {
+    private static final String QR_PREFIX = "KAROO-MUSIC:1:";
     private PairingCode() {}
+    public static String qrPayload(byte[] key) {
+        if (key == null || key.length != ProbeAuth.SIZE)
+            throw new IllegalArgumentException("Invalid pairing key length");
+        return QR_PREFIX + ProbeAuth.hex(key).toUpperCase(Locale.ROOT);
+    }
+    public static byte[] parseQr(String text) {
+        if (text == null || text.length() != QR_PREFIX.length() + ProbeAuth.SIZE * 2
+                || !text.startsWith(QR_PREFIX))
+            throw new IllegalArgumentException("Not a Karoo music pairing QR code");
+        return ProbeAuth.parseKey(text.substring(QR_PREFIX.length()));
+    }
     public static String format(byte[] key) {
         if (key == null || key.length != ProbeAuth.SIZE)
             throw new IllegalArgumentException("Invalid pairing key length");

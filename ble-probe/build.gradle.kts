@@ -8,8 +8,8 @@ android {
         applicationId = "io.karoomedia.bleprobe"
         minSdk = 26
         targetSdk = 27
-        versionCode = 14
-        versionName = "0.14"
+        versionCode = 15
+        versionName = "0.15"
     }
     sourceSets.getByName("main").java.srcDir("../probe-shared/src/main/java")
     compileOptions {
@@ -20,4 +20,5 @@ android {
 
 dependencies {
     implementation("io.hammerhead:karoo-ext:1.1.9")
+    implementation("com.google.zxing:core:3.4.1")
 }

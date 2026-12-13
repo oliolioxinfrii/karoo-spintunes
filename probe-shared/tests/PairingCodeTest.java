@@ -17,12 +17,18 @@ public final class PairingCodeTest {
             byte[] key=ProbeAuth.random();
             String code=PairingCode.format(key);
             if (!Arrays.equals(key,PairingCode.parse(code))) throw new AssertionError("roundtrip");
+            if (!Arrays.equals(key,PairingCode.parseQr(PairingCode.qrPayload(key)))) throw new AssertionError("QR roundtrip");
             if (!Arrays.equals(key,PairingCode.parse(code.toLowerCase(Locale.ROOT).replace("-"," \n"))))
                 throw new AssertionError("case and whitespace");
             if (!Arrays.equals(key,PairingCode.parse(code.replace("-","")))) throw new AssertionError("compact");
         }
         rejects(null);rejects("");rejects(expected.substring(1));rejects(expected+"0");
         rejects(expected.replace('A','Z'));rejects(expected.replace("-","_"));
-        System.out.println("PASS: pairing code format, random round trips, invalid input");
+        for (String invalid : new String[]{expected,"https://example.com","KAROO-MUSIC:2:"+ProbeAuth.hex(vector),
+                PairingCode.qrPayload(vector)+"0",PairingCode.qrPayload(vector).replace('A','Z')}) {
+            try { PairingCode.parseQr(invalid); throw new AssertionError("Accepted invalid QR"); }
+            catch (IllegalArgumentException ok) {}
+        }
+        System.out.println("PASS: pairing code and QR payload format, random round trips, invalid input");
     }
 }

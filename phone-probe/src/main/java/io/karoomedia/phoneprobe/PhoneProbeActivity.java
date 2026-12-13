@@ -62,7 +62,8 @@ public final class PhoneProbeActivity extends Activity {
             });
             layout.addView(notifications);
         }
-        pairing = new PairingUi(this, () -> PhoneBridgeService.running);
+        pairing = new PairingUi(this, () -> PhoneBridgeService.running,
+                () -> startActivity(new Intent(this, PairingScanActivity.class)));
         pair = new Button(this);
         pair.setText("Pair / forget");
         pair.setOnClickListener(v -> pairing.open(false));
@@ -103,7 +104,7 @@ public final class PhoneProbeActivity extends Activity {
         pair.setEnabled(!running);
         diagnostic.setEnabled(!running);
         stop.setEnabled(running);
-        status.setText("Karoo Phone Probe v0.10 — " + (running ? "Service running" : "Service stopped")
+        status.setText("Karoo Phone Probe v0.11 — " + (running ? "Service running" : "Service stopped")
                 + "\n" + (saved ? "Pairing credential saved" : "No saved pairing — select Pair / forget"));
         String messages = PhoneBridgeService.messages();
         if (messages.isEmpty()) messages = "Music display uses saved pairing. ADB provisioning is only for the separate diagnostic.";
