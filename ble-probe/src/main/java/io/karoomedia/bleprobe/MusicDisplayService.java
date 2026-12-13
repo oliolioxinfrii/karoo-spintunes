@@ -77,6 +77,7 @@ public final class MusicDisplayService extends Service {
     }
     private void beginAttempt(){
         if(!running)return;
+        stage="lease";
         if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED
                 ||Settings.Secure.getInt(getContentResolver(),Settings.Secure.LOCATION_MODE,0)==0){
             finish("Location permission/services required");return;
