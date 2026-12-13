@@ -9,3 +9,7 @@
 .cxx
 local.properties
 /app/release
+
+# Local music-display build outputs
+/ble-probe/build/
+/phone-probe/build/

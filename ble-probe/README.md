@@ -1,82 +1,143 @@
-# Karoo BLE Probe
+# Local development and testing
 
-Foreground diagnostic for Karoo 2 (Android 8.1). The tests acquire a Bluetooth resource through KarooSystemService, wait for the Android adapter to turn on, and release the resource on stop. A request acknowledgement does not establish that Bluetooth is enabled.
+Current build: Karoo 0.21 / phone 0.17. Branch: `experiment/gadgetbridge-ble-probe`. For first-time pairing and daily usage, see the [main README](../README.md). Historical BLE probes are documented separately in [diagnostics](../docs/diagnostics.md).
 
-## Local build
+## Environment
 
-Use JDK 17, SDK platform 35, and the root Gradle wrapper. The probe uses karoo-ext 1.1.9, matching the extension. If not already published to Maven local, the SDK is fetched from GitHub Packages. Set GPR_USER and GPR_KEY (a personal access token with read:packages) in your shell, or gpr.user and gpr.key in your private Gradle user properties. Never commit credentials.
+Use Ubuntu WSL Bash on the development PC. Builds run in WSL with JDK 17, Android SDK platform 35 and the root Gradle wrapper (Gradle 8.7, Android Gradle Plugin 8.5.2). Device installation and logs use **Windows ADB** (`adb.exe`), not the Linux ADB daemon. The two probe directories are separate Gradle projects; use `-p` as shown below.
 
-```sh
-./gradlew -p ble-probe assembleDebug
+Set `ANDROID_HOME` to the installed WSL SDK and ensure Windows platform-tools is on PATH. Alternatively use a private `local.properties` with `sdk.dir` for each project. The Karoo module uses karoo-ext 1.1.9 from Maven local or GitHub Packages. If the latter requires authentication, set `GPR_USER` and `GPR_KEY` (a token with read:packages), or `gpr.user` and `gpr.key` in private Gradle user properties. Do not commit credentials.
+
+```bash
+cd ~/karoo-spintunes
+git status -sb
+git branch --show-current
+git log -1 --oneline
+# After verifying the current branch and worktree:
+git pull --ff-only
+
+export ANDROID_HOME="$HOME/android-sdk"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:/mnt/c/Android/platform-tools:$PATH"
+java -version
+adb.exe version
 ```
 
-APK: `ble-probe/build/outputs/apk/debug/ble-probe-debug.apk`.
+If package authentication is needed, use a silent prompt instead of placing a token in shell history:
 
-## Nordic UART advertising
-
-Tap **Test Nordic UART advertising**. After resource acquisition the app registers a Nordic UART GATT service and attempts connectable legacy advertising. Scan from the phone for service UUID `6e400001-b5a3-f393-e0a9-e50e24dcca9e`. The advertisement omits the device name. A generic BLE scanner can verify radio visibility and connect. Incoming bytes are discarded. Do not grant Gadgetbridge notification access for this transport-only test. Press Stop or leave the activity to release the resource.
-
-## Phone advertisement reception
-
-In nRF Connect for Mobile, create a legacy advertisement containing the complete 128-bit service UUID `9b751b01-64e3-4ef4-9ce1-3ba88c65e721`. Put the UUID in advertising data, not solely in the scan response. Keep the phone near the Karoo. No GATT server or pairing is required.
-
-Tap **Test phone BLE advertisement**, then **Start 60-second scan**. Grant coarse location permission, which Android 8.1 requires for BLE scan results. Location services must be enabled; the probe does not request geographic coordinates. Scanning is unfiltered so that counts of other received advertisements serve as a receiver control. Only the specified UUID is counted as a target; no unrelated device identities are logged. Each five-second interval reports the total and target counts. Start and stop the phone advertisement during the scan to distinguish it from unrelated traffic. The scan stops and releases Bluetooth after 60 seconds, on Stop, or when leaving the activity.
-
-A target match establishes advertisement reception, not a GATT connection. With a single connectable target detected, press **Connect and read media title** before the scan ends. Keep the phone advertising, and start music on the phone before the test. The probe stops scanning while retaining the Bluetooth resource, connects directly to the observed device, discovers GATT services, and attempts a single read of the GMCS Track Title characteristic (0x2b97) if available. It does not call createBond or send any media-control commands. The platform may prompt for authorization or pairing; record any prompt and do not remove existing pairings. Each stage has a bounded timeout. The test closes the GATT client and releases Bluetooth at completion, on failure, on Stop, or when leaving the activity. Successful discovery does not imply media authorization; an empty title does not demonstrate active media metadata. No target matches with other results is a different outcome from no scan results at all. A scan error or missing permission is not a negative radio result.
-
-## Custom companion key-possession test
-
-Build both debug APKs: `./gradlew -p ble-probe assembleDebug && ./gradlew -p phone-probe assembleDebug`. Install only the phone APK on the Pixel, and the BLE probe on Karoo. Stop nRF Connect advertising.
-
-With both devices connected to Windows ADB from WSL, run:
-
-```sh
-bash ble-probe/provision-test-key.sh
+```bash
+export GPR_USER="YOUR_GITHUB_USERNAME"
+read -rsp "GitHub package token: " GPR_KEY; export GPR_KEY; echo
 ```
 
-The script uses Python 3's standard-library CSPRNG to generate a fresh 128-bit key, then transfers it over the authorized ADB connections to each debug application's private files directory using `run-as`. The key is not printed, supplied as a command-line argument, or committed. Each app consumes and removes its own file when starting the test. Reprovision before each new test. The script assumes exactly one USB Karoo and one physical Pixel 10a, and selects the first connected Pixel ADB transport. If a device rejects `run-as`, stop and inspect the error rather than using root or changing device security.
+## Build
 
-Open **Karoo Phone Probe**, grant Nearby devices permission if necessary, and tap **Start ADB-provisioned test**. The phone's foreground service stops after five minutes or when stopped explicitly. On Karoo open **Test custom companion**, then **Start ADB-provisioned test**. The probe attempts one connection immediately upon the first connectable matching advertisement; authentication, not the Bluetooth address, tests peer key possession. Failure is terminal for that attempt. No user must race the changing address. Other scan modes retain their existing manual selection logic. The phone claims the diagnostic peer only when its authentication characteristic is read; it does not cancel other GATT clients' connections.
-
-The apps exchange fresh 16-byte nonces and role-separated HMAC-SHA256 proofs truncated to 16 bytes. Both endpoints must accept the appropriate proof. All characteristic values fit the default ATT MTU. For a negative control, stop both tests and run `bash ble-probe/provision-test-key.sh --wrong-key`; the apps receive different keys and authentication must fail.
-
-This is a development diagnostic, not a production security protocol. The ADB provisioning path is accepted only by debuggable applications. Keys may remain in private storage until consumed if the test never starts. It provides no confidentiality, channel binding, authenticated encryption of subsequent data, or protection against active relays; it carries no media metadata or commands. No notification access is requested. Logs: `adb logcat -d -s KarooPhoneProbe` on the phone and `adb logcat -d -s KarooBleProbe` on the Karoo. Verify original Hammerhead companion functionality separately.
-
-## Live read-only music display prototype
-
-Install Karoo Music 0.21 and phone 0.17. Build both locally, install over the existing APKs, and stop old sessions. ADB key provisioning is no longer used by music mode. The separate diagnostic still uses the debug-only provisioning script.
-
-### One-time local pairing
-
-1. On Karoo, open **Karoo Music** > **Pair phone** > **Generate QR code** (or **Show pairing QR code** if a credential already exists). The app creates/saves a cryptographically random 128-bit secret when needed and displays a QR code containing that credential.
-2. On either phone, select **Pair with Karoo** > **Scan QR code**, grant camera access and aim at the Karoo screen. Confirm Save pairing. The scanner is local, QR-only, and accepts only the versioned Karoo music payload. No browser, cloud service or external scanner is involved. Do not share or photograph the code. Keep both apps stopped during setup or replacement. Manual entry is available only as an explicit alternative.
-3. Grant media and Nearby devices access on the phone. Open Karoo Music and press **Start ride connection**. On Karoo, press **Connect** in settings or tap the inactive Music display ride field. The normal mutual proof exchange verifies the saved credential.
-4. For future rides, add the **Karoo Music** tile from Android Quick Settings edit mode. Tap to start, tap again to stop, long-press to open settings. Searching has a magnifying-glass icon and inactive system tint; connected uses the active system tint and waveform icon. The tile and settings share the same actual service state, including pending startup. The tile binds when Quick Settings is visible, and updates directly on service transitions. If setup is incomplete, it opens settings and shows the reason. If a direct foreground start is rejected despite complete setup, a non-exported visible activity attempts startup once from the user's tile tap, then closes on acceptance; on failure it opens settings. Android owns the tile tint and does not expose a third clickable color or arbitrary animation. Screen locking and leaving the activity do not stop the foreground session. Test locked-screen playback, recovery after leaving Bluetooth range, and automatic timeout after disconnecting the Karoo. Reboot both devices: pairing persists, but the phone must be explicitly started for each new session.
-
-Each device encrypts its own copy of the credential with a separate AndroidKeyStore AES-GCM wrapping key, writes an atomic app-private file under no-backup storage, and verifies the stored value before reporting success. Missing/corrupt/unreadable storage is an explicit failure, never a plaintext or debug-key fallback. No secret is sent over BLE, placed in intents, logged, or copied to clipboard by the app. The QR display, camera scanner and manual-code UI are protected with FLAG_SECURE. The display closes and the camera stops on Activity pause. QR data is processed locally and not returned through intents. ZXing core 3.4.1 and JourneyApps 4.3.0 are pinned dependencies from Maven Central. No claim of hardware-backed Keystore or independently audited protocol. A compromised/debuggable app or disclosed code remains a security risk. Forget pairing removes the wrapping key and file only on that device; forget both to replace the pair. No OS Bluetooth bonds are created/deleted.
-
-One saved pairing per app. The phone starts only on deliberate user input (app or Quick Settings tile). A connectedDevice foreground service is START_NOT_STICKY; it does not resume after process death, boot, app update, or reopening the settings screen. Persist only pairing and selected timeout settings. Initial discovery and each loss of an established authenticated session get a configurable 5/10/15/30-minute window (default 10). Failed handshakes and retries never renew that window. A 6/12/24-hour absolute elapsed-time limit (default 12) also applies while connected. Timers use elapsedRealtime and an inexact allow-while-idle wakeup alarm in addition to in-process checks. Android may delay alarm delivery in deep idle; no exact-alarm permission or persistent wake lock. Stop from the app, tile, or foreground notification releases all BLE resources. The separate ADB diagnostic remains available under Advanced diagnostics.
-
-Karoo starts only after an explicit Connect action in settings or an inactive field tap. Field creation and previews never request Bluetooth; existing auto_connect preferences are ignored. All fields share the same process-local session. While searching or connected, two taps within 500 ms on the same live field disconnect without deleting credentials; one tap does nothing. There is no power-button overlay. Uses Android RemoteViews click PendingIntents addressed to a non-exported receiver. The previous single-tap connect and disconnect actions were confirmed on Karoo 2 hardware; delivery and timing of two successive clicks still require validation. Settings remain an alternate control. Both devices retain pairing across sessions; Delete pairing prompts for confirmation and stops transport before removing local credentials. Show pairing QR code remains a separate Karoo action while idle. Karoo initial discovery and reconnection are bounded to 10 minutes, with a 12-hour overall limit. Deadlines use elapsedRealtime, checked on transport activity and a Handler; deep sleep can delay delivery until execution resumes. Changing ride pages or leaving settings does not stop an explicitly started session. No automatic restart after reboot or process death. Dormant live fields use state/theme callbacks rather than periodic polling; active moving progress still ticks. 
-
-Transient failures release the GATT session, partial image, key, scanner and Karoo Bluetooth lease; retry delays are 5, 10, 20, 40, 60, then 120 seconds maximum. Every attempt reloads the saved credential and generates fresh session nonces. Karoo scans for the service UUID for at most 20 seconds per attempt; Android filtered scanning avoids the unfiltered screen-off behavior. Retry backoff resets on a valid media snapshot. Authentication/format/credential errors stop the Karoo session; no insecure fallback. The phone rebuilds its GATT server and advertiser after a peer disconnect or transport failure, and expires an idle claimed peer after 150 seconds (checked every 10 seconds). Music mode uses low-power advertising until the first accepted authenticated media request, then stops advertising until recovery. The original high-power mode remains only in the separate diagnostic. No changes to OS bonds. If storage fails, explicitly forget/re-pair rather than bypass the store.
-
-The Karoo foreground service owns the Bluetooth lease and authenticated GATT session during an explicitly started connection session. The standalone native preview offers the five HTML study 02 reference sizes; choose the ride theme manually in this test. The same renderer is registered as **Music display** under **Karoo Music Display** in the profile editor. Add it to available small, wide, half-page and full-page configurations. Remove old Music field size test fields. Editing previews display synthetic sample data; saved ride fields show live data or disconnected state. If the field is absent, record this separately; test the live standalone preview to isolate SDK registration. Neither path uses a WebView or streaming-service APIs. The phone selects a playing Android media session, otherwise a paused or buffering session with metadata; local music players may work if they publish standard media sessions.
-
-V4 data characteristic uses the existing authenticated record layer, a 247-byte MTU request after proof, and a notification subscription (CCCD) restricted to the authenticated peer. Each response is framed as before (maximum 4096-byte plaintext), but the server sends chunks through notifications, waiting for onNotificationSent before sending the next. A new request may queue its record only once the preceding record's final chunk is accepted. The client waits for both write acknowledgement and complete authenticated response. No speculative fallback or retransmission. Image blocks remain at most 3072 bytes; metadata refresh is interleaved between thumbnail and image blocks. New image identity invalidates partial data and the previous cover. JPEGs preserve original proportions, up to 480px longest edge with no further resolution reduction; the preferred 32 KiB budget is retained, with a hard 64 KiB ceiling for complex artwork. A separate up-to-96px JPEG (max 3 KiB) is displayed before the full image unless the full image is already smaller. Both images have SHA-256 descriptors, checked before decode, and dimensions are bounded. An 8 MiB decoded-bitmap LRU cache keyed by full JPEG digest avoids retransferring recently seen covers. Cache is RAM-only, retained during Karoo transport retries and cleared when the service stops. No URI fetches, artwork files or control commands. Transient transport failures retry with saved pairing; invalid authentication or credential storage fails explicitly. This remains an experimental, unaudited record protocol. Compare logged preview/full timings with 0.12/0.8 baseline; return to a previous album within the same session and check for a cache hit.
-
-Event-driven synchronization: a second subscribed characteristic sends a 20-byte HMAC-authenticated change hint (fresh session-bound key, monotonic sequence, replay rejection; gaps allowed). The phone registers active-session and controller callbacks only during the authenticated subscription. Callback bursts coalesce and routine playback position updates within 1.2 seconds of predicted position are ignored. On a hint the Karoo requests the latest authenticated snapshot through the existing serial record protocol. Metadata refresh remains interleaved between artwork blocks; otherwise snapshots occur on connect, on changes or every 60 seconds for recovery. The phone idle timeout is 150 seconds and Karoo stale threshold 90 seconds. The Karoo extrapolates using received playback speed and monotonic time; progress layouts redraw on displayed second changes, with no periodic progress redraw in square/compact or paused fields. Connected with no active media displays "No music playing". Full layer compositing optimization and battery measurements remain pending. One phone credential is supported per installation; multi-phone source selection is a separate change.
-
-Logs: Karoo `KarooMusicDisplay KarooFieldProbe KarooBleProbe`; phone `KarooPhoneProbe KarooArtworkProbe AudioSvc`. Check first image decode time, metadata while locked, change to different albums using headphones, landscape artwork, and leaving the standalone activity for a saved ride page. Verify no audible interruption. Verify no BLE scanning or lease acquisition while a dormant field is visible. Test field tap, active single tap (no action), double tap disconnect, settings connect/disconnect, page changes, QR display, deletion confirmation/cancellation, Karoo timeout, and phone disconnected timeout; test tile activation and expiration while locked. Do not alter Hammerhead pairing. Measure battery consumption and test endurance separately.
-
-## Phone media service
-
-Start music on the phone and tap **Test phone media service**, then **Choose bonded phone**. The list contains Android adapter bonds, not necessarily Hammerhead companion pairings. Select only your own phone. The probe discovers GMCS (0x1849), reads media characteristics and allows explicit play/pause writes when supported. Verify actual playback separately. Press Close connection to release the resource.
-
-## Logs
-
-```sh
-adb logcat -d -s KarooBleProbe
+```bash
+bash ./gradlew -p ble-probe assembleDebug &&
+bash ./gradlew -p phone-probe assembleDebug
 ```
 
-The tests do not establish background reliability, permission to access GMCS, or coexistence with cycling sensors. Review logs before sharing.
+| Project | APK |
+| --- | --- |
+| Karoo | `ble-probe/build/outputs/apk/debug/ble-probe-debug.apk` |
+| Phone | `phone-probe/build/outputs/apk/debug/phone-probe-debug.apk` |
+
+Require successful builds before installation. Record the commit and APK versions when testing. Do not invoke the root Spotify build. The inherited upstream workflows in `.github/workflows/` are not part of the local workflow; they target upstream builds/releases and issue comments. Do not invoke them or create release tags for this experiment.
+
+## Connect devices
+
+Connect the Karoo over USB with debugging enabled. For each phone, enable Developer options and Wireless debugging, select **Pair device with pairing code**, then use the address and pairing port displayed:
+
+```bash
+adb.exe pair IP_ADDRESS:PAIRING_PORT
+# Enter the six-digit code when prompted.
+adb.exe connect IP_ADDRESS:CONNECTION_PORT
+adb.exe devices -l
+```
+
+The pairing and connection ports differ. Set the transport identifiers from the actual device list; the two phones may change address or port across Wi-Fi sessions.
+
+```bash
+KAROO="YOUR_KAROO_USB_SERIAL"
+PHONE=$(adb.exe devices -l | awk '/model:Pixel_10a/ && $2=="device" {print $1; exit}')
+MP3="YOUR_MOTO_CONNECTION_ADDRESS:PORT"
+adb.exe -s "$KAROO" shell getprop ro.product.model
+adb.exe -s "$PHONE" shell getprop ro.product.model
+adb.exe -s "$MP3" shell getprop ro.product.model
+```
+
+If the Karoo is the only USB debugging device, `adb.exe -d` can be used in place of `adb.exe -s "$KAROO"`. Do not use `-e` when multiple wireless transports are present. ADB pairing is separate from music pairing.
+
+## Install and launch
+
+From the repository root, with the variables set and devices verified:
+
+```bash
+adb.exe -s "$KAROO" install -r "$(wslpath -w "$PWD/ble-probe/build/outputs/apk/debug/ble-probe-debug.apk")"
+adb.exe -s "$PHONE" install -r "$(wslpath -w "$PWD/phone-probe/build/outputs/apk/debug/phone-probe-debug.apk")"
+adb.exe -s "$MP3" install -r "$(wslpath -w "$PWD/phone-probe/build/outputs/apk/debug/phone-probe-debug.apk")"
+```
+
+Install only the modules changed by a commit; phone-only fixes do not require reinstalling the Karoo. `-r` preserves app data if signing keys match. Do not uninstall to resolve a connection problem: uninstalling deletes saved credentials.
+
+```bash
+adb.exe -s "$KAROO" shell dumpsys package io.karoomedia.bleprobe | grep versionName
+adb.exe -s "$PHONE" shell dumpsys package io.karoomedia.phoneprobe | grep versionName
+adb.exe -s "$MP3" shell dumpsys package io.karoomedia.phoneprobe | grep versionName
+
+adb.exe -s "$KAROO" shell am start -n io.karoomedia.bleprobe/.MusicDisplayActivity
+adb.exe -s "$PHONE" shell am start -n io.karoomedia.phoneprobe/.PhoneProbeActivity
+adb.exe -s "$MP3" shell am start -n io.karoomedia.phoneprobe/.PhoneProbeActivity
+```
+
+The launcher now opens the music settings directly; `ProbeActivity` is an internal diagnostic activity.
+
+## Host regression tests
+
+The shared pure-Java tests can run without Android, Gradle, devices or GitHub Actions. Run from the repository root with JDK 17:
+
+```bash
+(
+  set -e
+  T=$(mktemp -d)
+  trap 'rm -rf "$T"' EXIT
+  SRC=probe-shared/src/main/java/io/karoomedia/protocol
+  javac -d "$T" \
+    "$SRC"/{ProbeAuth,MediaChannel,ArtworkWire,ChangeSignal,PairingCode,RetryBackoff,RideWindow,DoubleTap}.java \
+    probe-shared/tests/*.java
+  for test in probe-shared/tests/*Test.java; do
+    java -cp "$T" "$(basename "$test" .java)"
+  done
+)
+```
+
+Require every test to pass. These tests cover protocol primitives, pairing-code parsing, retries, elapsed-time windows and double-tap timing; they do not exercise the Android lifecycle, KeyStore, BLE radio or Hammerhead widget host. Record actual test results rather than assuming success from source inspection.
+
+## Hardware regression checklist
+
+- Launch both apps; verify version, status bar visibility and pairing persistence.
+- Verify a dormant live field never starts the Karoo Bluetooth lease or scan. Confirm the phone remains inactive until explicitly started, including after reboot.
+- Test phone app start/stop, Quick Settings tap and long-press, searching/connected/off state, and locked-screen operation.
+- Tap inactive field to connect; verify active single tap does nothing and active double tap disconnects without an overlay. Test settings Connect/Disconnect independently.
+- Test music metadata, cover changes, preview/full artwork, cached album reuse, pause/seek/skip using headphones, progress and no-media state. Inspect field sizes and light/dark themes.
+- Verify reconnection after temporary loss, disconnected timeouts on both devices, explicit stop, and retention of pairing. Test deletion confirmation and cancellation; avoid deleting the shared credential unnecessarily.
+- Switch between Pixel and MP3 with only one phone active. Check ordinary Hammerhead companion functionality and no audible interruption.
+- Measure battery consumption and long-duration reliability separately. A short successful ride or connection does not establish endurance or a quantified battery saving.
+
+## Logs and troubleshooting
+
+Capture logs in separate WSL terminals while reproducing the issue (redefine device variables in each terminal):
+
+```bash
+adb.exe -s "$KAROO" logcat -T 1 -v time -s KarooMusicDisplay KarooFieldProbe KarooBleProbe | tee ~/karoo-stream-test.txt
+```
+
+```bash
+adb.exe -s "$PHONE" logcat -T 1 -v time -s KarooPhoneProbe KarooArtworkProbe AudioSvc | tee ~/phone-stream-test.txt
+# Substitute "$MP3" when testing the Moto.
+```
+
+If a phone fails to open, reproduce with `adb.exe -s "$MP3" shell am start -W -n io.karoomedia.phoneprobe/.PhoneProbeActivity` and read `adb.exe -s "$MP3" logcat -d -b crash`. The Android 14 startup crash in version 0.15 was fixed in 0.16 by applying system bar appearance after view attachment. Inspect the actual stack trace for any new crash.
+
+If ADB reports no devices, check `adb.exe devices -l`, cable/USB detection in Windows Device Manager, and debugging authorization. Restarting the ADB server may disconnect wireless transports; reconnect each phone using its current connection port. No rebuild is needed after an ADB transport failure if the APK already built successfully.
+
+If BLE does not connect, check the selected phone is active, Karoo search was started explicitly, required permissions/location settings, and saved pairing. Distinguish advertisement discovery, GATT connection, authentication and media decoding failures using logs. Do not reset Hammerhead pairings, root devices, or silently bypass authentication. Review logs for private information before sharing.

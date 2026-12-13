@@ -1,41 +1,69 @@
-# Karoo Spintunes Extension
+# Karoo Music
 
-[![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/timklge/karoo-spintunes/android.yml)](https://github.com/timklge/karoo-spintunes/actions/workflows/android.yml)
-[![GitHub Downloads (specific asset, all releases)](https://img.shields.io/github/downloads/timklge/karoo-spintunes/app-release.apk)](https://github.com/timklge/karoo-spintunes/releases)
-[![GitHub License](https://img.shields.io/github/license/timklge/karoo-spintunes)](https://github.com/timklge/karoo-spintunes/blob/master/LICENSE)
+A read-only music display for Hammerhead Karoo 2, with a companion application for Android phones. Display the current track, artist, album artwork and playback progress on a ride page. Music plays on the phone; control playback with the phone or headphones.
 
-This extension for Karoo devices adds a graphical data field with Spotify music controls that can be added to data pages.
+This branch (`experiment/gadgetbridge-ble-probe`) is a fork of [Karoo Spintunes](https://github.com/timklge/karoo-spintunes), but the music display does not use Spotify Connect, a Spotify account, the Spotify Web API, or the Hammerhead companion connection. The original Spotify extension remains in `app/` and is not part of this build. See the [original upstream README](docs/upstream-spintunes.md) for context.
 
-Compatible with Karoo 3 devices.
+## Compatibility and status
 
-![Player](player.png)
-![Playlists](playlists.png)
-![Podcast](podcast.png)
-![Login](login.png)
+| Component | Current version | Platform |
+| --- | --- | --- |
+| Karoo Music display | 0.21 | Karoo 2, Android 8.1 (API 27) |
+| Karoo Music companion | 0.17 | Android 12 or newer (minSdk 31) |
 
-## Features
+Development hardware: Karoo 2, Google Pixel 10a and Motorola moto g 5G (2023, Android 14). Local installation, QR pairing, music display, and manual connection controls have been exercised on the development devices; the developer reports that the current workflow works, including the double-tap change. This is an experimental build, not a general compatibility or endurance certification. Other music players must expose standard Android media sessions. Karoo 3 and other Android models have not been qualified by this project.
 
-- Play/pause, skip forward, skip backward, shuffle, repeat, add to queue, view and play playlist, view queue
-- Thumbnails for currently played track and playlists
-- If Spotify is installed on your Karoo: Volume control, automatic volume control based on ride speed
-- To be implemented: search, view album, view artist, podcast selection
+The display transports metadata and artwork over Bluetooth Low Energy (BLE), not audio. It works without requiring a network connection between the devices; the music player may have its own streaming or download requirements.
 
-## Installation
+## Install
 
-This extension is available from the extension library on your Karoo 3. Find more information on extensions in the [Hammerhead FAQ](https://support.hammerhead.io/hc/en-us/articles/34676015530907-Karoo-OS-Extensions-Library).
+Build both debug APKs locally using JDK 17, Android SDK platform 35 and the repository's Gradle wrapper. See [local development and installation](ble-probe/README.md) for the WSL / Windows ADB commands and SDK/package credentials. Use the two probe APKs, not the upstream Spotify APK or upstream release downloads. Install updates over the existing applications to retain saved pairing.
 
-There are two ways to use this app:
+## First-time setup
 
-- Remote control mode: You can install this extension on your Karoo and control Spotify running on your phone (or any other "Spotify Connect"-enabled device like your computer if you are training indoors). The extension will control the Spotify app via the Spotify Web API, so you need an active internet connection (which is provided by the companion app as long as your phone has mobile data reception). Volume control is not available in this mode. Player state is refreshed every 45 seconds when the player data field is on screen and when the current song ends. You can set the player to always refresh every 45 seconds to reduce the delay when opening the player data page, but this might increase battery usage.
-- Standalone mode: If you have sideloaded Spotify itself onto your Karoo, the extension can be used to directly control the Spotify app, which works without an internet connection. Please note that the "Spotify Lite" variant of the app, which is only available in some countries, will not work. You can then directly pair your bluetooth headphones to the Karoo and thereby also get the radar alerts, TBT sounds etc the Karoo can play over bluetooth. Please note that the Spotify app can not use the companion app to stream new songs while riding, so you have to download the playlists you want to listen to using the Spotify app itself and let it synchronize them while you are within WiFi range. Player state is refreshed instantly in this mode. Make sure your Karoo has a wifi connection on startup so that the Spotify app allows the spintunes app to connect; during riding, no active internet connection is required.
+1. Open **Karoo Music** on the Karoo. Select **Pair phone** and generate the QR code. If already paired, disconnect first and select **Show pairing QR code** instead.
+2. Open Karoo Music on the Android phone. Select **Pair with Karoo → Scan QR code**, grant camera access and confirm saving the credential. Keep the code private. Manual entry is available if needed.
+3. Grant media (notification listener) access and Nearby devices access on the phone. Allow ride notifications to expose the foreground service's Stop action. On the Karoo, allow location permission and enable location services when requested for Android 8.1 BLE scanning.
+4. Add **Music display** from **Karoo Music Display** to a Karoo ride profile. Choose a square, compact, medium, half-page or full-page field. Select the light/dark ride theme in Karoo Music settings.
+5. Optionally edit Android Quick Settings and add the **Karoo Music** tile. Tap it to start or stop the phone service; long-press to open settings.
 
-## Usage
+## Daily use
 
-After installing this app on your Karoo and opening it once from the main menu, you can add a player data field to one of your data pages. It is recommended to use a data field that covers a whole page.
+- Start **Karoo Music** on the phone (app button or Quick Settings tile).
+- Tap the inactive Karoo music field once, or press **Connect** in Karoo Music settings. Start music on the phone. The Karoo shows the current media session; audio stays on the phone/headphones.
+- While searching or connected, double-tap the same ride field within 500 ms to stop, or use **Disconnect** in settings. Single taps on an active field do nothing.
+- Stop the phone service using its tile, app or foreground notification. Disconnecting does not delete pairing.
 
-## Credits
+Closing the phone app or locking the screen does not itself stop a running ride session. Opening a ride field, launching settings, or rebooting does not activate Bluetooth in Karoo Music.
 
-- Icons are from [boxicons.com](https://boxicons.com) ([MIT-licensed](icon_credits.txt))
-- Uses [Spotify Android SDK](https://github.com/spotify/android-sdk) (Apache2-licensed)
-- Interfaces with the [Spotify Web API](https://developer.spotify.com/documentation/web-api/)
-- Uses [karoo-ext](https://github.com/hammerheadnav/karoo-ext) (Apache2-licensed)
+### Switching phones
+
+Display the same saved QR code on the Karoo and scan it on the second phone. Stop the first phone's ride connection before starting the other. The Karoo can use the existing connection or reconnect after a transient disconnect; for a deliberate switch, disconnect on the Karoo and tap to connect again after activating the desired phone.
+
+There is one shared credential, not a list of independently named or revocable devices. Only one phone should advertise at a time. **Delete pairing** asks for confirmation and removes the credential on that device; deleting on the Karoo invalidates its pairing with both phones. To replace a shared credential, delete on all participating devices, generate a new code and scan it again. Ordinary Hammerhead Bluetooth pairing is unaffected.
+
+## Battery management
+
+| | Karoo | Phone |
+| --- | --- | --- |
+| Inactive | No scan or Bluetooth lease; dormant field redraws on state/theme changes | No companion advertising or scanning |
+| Searching | Bounded BLE scan attempts with retry backoff | Low-power BLE advertising |
+| Connected | Local progress interpolation; event-driven metadata/artwork | Advertising stops after first valid authenticated media request |
+| No connection | Stops after 10 min | Configurable 5/10/15/30 min (default 10) |
+| Absolute session limit | 12 h | Configurable 6/12/24 h (default 12) |
+
+The timers also apply to reconnection, and failed attempts do not extend the disconnected window. The Karoo session can remain active when changing ride pages. If the Karoo disconnects, the phone may continue advertising until its timeout or manual stop. Neither service automatically restarts after reboot or process death. Android deep idle can delay timeout execution; these are not exact-alarm guarantees. Incremental battery consumption has not been quantified.
+
+## Development and limitations
+
+- [Local builds, ADB, tests and troubleshooting](ble-probe/README.md)
+- [BLE protocol, lifecycle and security](docs/architecture.md)
+- [Retained historical diagnostics](docs/diagnostics.md)
+
+The applications use saved app-private credentials and an experimental authenticated encrypted BLE protocol. It is not independently security-audited. No playback commands, audio streaming or native media-control emulation are part of normal music display operation. The original diagnostic activities are still present under advanced settings; they are not required for riding.
+
+All builds and device testing are local. GitHub is used for source control, not for generating APKs or publishing releases for this branch.
+
+## Credits and license
+
+Forked from [timklge/karoo-spintunes](https://github.com/timklge/karoo-spintunes). Uses [karoo-ext](https://github.com/hammerheadnav/karoo-ext), [ZXing](https://github.com/zxing/zxing) and [ZXing Android Embedded](https://github.com/journeyapps/zxing-android-embedded). Original upstream icon attribution is in [icon_credits.txt](icon_credits.txt). See [LICENSE](LICENSE).
