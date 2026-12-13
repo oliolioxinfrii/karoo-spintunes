@@ -47,6 +47,11 @@ public final class ProbeActivity extends Activity {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(12, 12, 12, 12);
+        Button companion = new Button(this);
+        companion.setText("Test custom companion");
+        companion.setOnClickListener(v -> startActivity(new android.content.Intent(this, ScanProbeActivity.class)
+                .putExtra("companion", true)));
+        layout.addView(companion);
         Button start = new Button(this);
         start.setText("Test Nordic UART advertising");
         start.setOnClickListener(v -> startProbe());
@@ -59,11 +64,6 @@ public final class ProbeActivity extends Activity {
         scan.setText("Test phone BLE advertisement");
         scan.setOnClickListener(v -> startActivity(new android.content.Intent(this, ScanProbeActivity.class)));
         layout.addView(scan);
-        Button companion = new Button(this);
-        companion.setText("Test custom companion");
-        companion.setOnClickListener(v -> startActivity(new android.content.Intent(this, ScanProbeActivity.class)
-                .putExtra("companion", true)));
-        layout.addView(companion);
         Button stop = new Button(this);
         stop.setText("Stop");
         stop.setOnClickListener(v -> { stopProbe(); report("Stopped"); });
@@ -75,7 +75,7 @@ public final class ProbeActivity extends Activity {
         layout.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
         lease = new BluetoothLease(this, "nus-probe", this::report);
-        report("Android API " + Build.VERSION.SDK_INT);
+        report("Karoo BLE Probe v0.7; Android API " + Build.VERSION.SDK_INT);
         report("Choose a diagnostic. Bluetooth is requested automatically.");
     }
 

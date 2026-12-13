@@ -22,6 +22,8 @@ import android.os.Looper;
 import android.os.ParcelUuid;
 import android.util.Log;
 import android.view.WindowManager;
+import android.view.WindowInsets;
+import android.graphics.Insets;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -52,7 +54,15 @@ public final class PhoneProbeActivity extends Activity {
                 | WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(24, 72, 24, 24);
+        // Target SDK 35 uses edge-to-edge on recent Android versions.
+        getWindow().setDecorFitsSystemWindows(false);
+        layout.setOnApplyWindowInsetsListener((view, windowInsets) -> {
+            Insets safe = windowInsets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.systemGestures());
+            view.setPadding(safe.left + dp(16), safe.top + dp(32),
+                    safe.right + dp(16), safe.bottom + dp(16));
+            return windowInsets;
+        });
         start = new Button(this);
         start.setText("Start companion test");
         start.setOnClickListener(v -> startTest());
@@ -70,7 +80,13 @@ public final class PhoneProbeActivity extends Activity {
         scroll.addView(output);
         layout.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
+        layout.requestApplyInsets();
+        report("Karoo Phone Probe v0.2");
         report("Foreground key-possession diagnostic. No media permissions or data.");
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     private void report(String message) {
